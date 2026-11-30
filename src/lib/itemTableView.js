@@ -107,9 +107,11 @@ export function sortItemsByKeys(items, keys) {
     .map((r) => r.item);
 }
 
-// 정렬 기준 목록에 key를 dir로 넣는다: 방금 고른 칸이 1순위가 되고, 전에 고른 칸들은 그 뒤 순위로 밀린다(최대 4개).
+// 정렬 기준 목록에 key를 dir로 넣는다: 누른 순서대로 1순위, 2순위, …(최대 4개). 이미 있는 칸을 다시 정렬하면
+// 순위는 그대로 두고 방향만 바꾼다.
 export function pushSortKey(keys, key, dir) {
-  return [{ key, dir }, ...keys.filter((k) => k.key !== key)].slice(0, 4);
+  if (keys.some((k) => k.key === key)) return keys.map((k) => (k.key === key ? { key, dir } : k));
+  return [...keys, { key, dir }].slice(0, 4);
 }
 
 // filters: { [columnKey]: string[] }  — 그 칸에서 체크된 값들.

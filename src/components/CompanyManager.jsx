@@ -182,17 +182,16 @@ function CompanyManager() {
 
   // 거래처 목록 정렬: 상호 / 등록일. 머리글을 누를 때마다 (처음 방향) -> 반대 방향 -> 정렬 없음(목록 순서)
   // 순으로 바뀐다. 보이는 순서만 바꾸고 목록 자체(엑셀에 저장되는 순서)는 그대로다.
-  // 여러 기준 정렬: [{ key, dir }, …] 앞쪽이 1순위. 칸 제목을 누르면 그 칸이 1순위가 되고(누를 때마다 오름/내림/빼기),
-  // 전에 고른 칸은 2순위로 남는다.
+  // 여러 기준 정렬: [{ key, dir }, …] 앞쪽이 1순위. 누른 순서대로 1순위, 2순위가 되고, 같은 칸을 다시 누르면
+  // 순위는 그대로 두고 오름 → 내림 → 빼기로 바뀐다.
   const [companySort, setCompanySort] = useState([]);
   const companyTableRef = useRef(null);
   const toggleCompanySort = (key) => setCompanySort((prev) => {
     const first = key === 'created' ? 'desc' : 'asc';   // 등록일은 최근 것이 먼저
     const cur = prev.find((k) => k.key === key);
-    const rest = prev.filter((k) => k.key !== key);
-    if (!cur) return [{ key, dir: first }, ...rest];
-    if (cur.dir === first) return [{ key, dir: first === 'asc' ? 'desc' : 'asc' }, ...rest];
-    return rest;
+    if (!cur) return [...prev, { key, dir: first }];
+    if (cur.dir === first) return prev.map((k) => (k.key === key ? { key, dir: first === 'asc' ? 'desc' : 'asc' } : k));
+    return prev.filter((k) => k.key !== key);
   });
   const sortedCompanies = sortCompaniesByKeys(companies, companySort);
   const sortHeader = (key, label) => {

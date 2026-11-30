@@ -1021,7 +1021,7 @@ function TransactionItemsTable({
           selected={filters[menuColumn.key] ?? null}
           anchorEl={menu.anchor}
           onSort={(dir) => {
-            // 여러 칸 정렬: 방금 고른 칸이 1순위, 전에 정렬한 칸들은 2·3순위로 남아 같은 값끼리의 순서를 정한다.
+            // 여러 칸 정렬: 먼저 정렬한 칸이 1순위, 그다음 정렬한 칸이 2·3순위로 같은 값끼리의 순서를 정한다.
             const keys = pushSortKey(sortKeys, menuColumn.key, dir);
             setSortKeys(keys);
             clearSelection();
