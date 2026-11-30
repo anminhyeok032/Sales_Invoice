@@ -24,6 +24,8 @@ import {
   itemDateLabel,
   itemDateYear,
   itemDateFromInput,
+  timeToMinutes,
+  minutesToHM,
   copyItems,
   moveItemsTo,
   cloneItem,
@@ -462,6 +464,88 @@ function TransactionItemsTable({
     ? renderedKeys.reduce((sum, k) => sum + colWidths[k], 0)
     : null;
 
+  // 칸 골라 합계 보기(엑셀처럼): Shift를 누른 채 칸을 끌거나 Shift+클릭으로 네모 범위를 고르면, 표 아래에 고른 칸들의
+  // 개수와 숫자 칸(수량·가공시간·단가·공급가액·세액)별 합계·평균이 뜬다. 값은 바꾸지 않고 보기만 한다.
+  // 칸은 줄 번호(보이는 줄 기준) × 칸 자리(renderedKeys의 순서)로 가리킨다. No·이동·작업 칸의 Shift는 원래대로(줄 고르기).
+  const [cellRange, setCellRange] = useState(null);   // { r1, c1, r2, c2 } — 시작 칸과 끝 칸
+  // 합계 막대는 고른 범위 바로 아래(범위의 왼쪽 끝에 맞춰)에 띄운다. 표를 감싼 칸(가로 스크롤) 기준 좌표.
+  const [sumBarPos, setSumBarPos] = useState(null);
+  const SUM_KEYS = { qty: '수량', processingTime: '가공시간', price: '단가', supply: '공급가액', tax: '세액' };
+  const cellAt = (target) => {
+    const td = target instanceof Element ? target.closest('td') : null;
+    const tr = td?.parentElement;
+    if (!td || !tr?.matches('tr[data-drop-kind="row"]') || !tableRef.current?.contains(tr)) return null;
+    const c = td.cellIndex;
+    if (c < 2 || c >= renderedKeys.length - 1) return null;   // No, 이동, 작업 칸은 제외
+    return { r: Number(tr.dataset.dropI), c };
+  };
+  const rangeBounds = cellRange && {
+    rMin: Math.min(cellRange.r1, cellRange.r2), rMax: Math.max(cellRange.r1, cellRange.r2),
+    cMin: Math.min(cellRange.c1, cellRange.c2), cMax: Math.max(cellRange.c1, cellRange.c2),
+  };
+  const handleCellPointerDown = (e) => {
+    const hit = cellAt(e.target);
+    if (!e.shiftKey || !hit) {
+      if (cellRange && !e.shiftKey) setCellRange(null);   // 그냥 누르면 고른 범위를 지운다
+      return;
+    }
+    e.preventDefault();   // 입력칸에 커서가 가거나 글자가 선택되지 않게
+    const start = cellRange ? { r1: cellRange.r1, c1: cellRange.c1 } : { r1: hit.r, c1: hit.c };
+    setCellRange({ ...start, r2: hit.r, c2: hit.c });
+    const move = (ev) => {
+      const over = cellAt(document.elementFromPoint(ev.clientX, ev.clientY));
+      if (over) setCellRange((prev) => (prev && (prev.r2 !== over.r || prev.c2 !== over.c) ? { ...prev, r2: over.r, c2: over.c } : prev));
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  };
+  // 고른 칸 표시: 그린 뒤 DOM에 바로 표시한다(칸마다 JSX를 고치지 않으려고).
+  useLayoutEffect(() => {
+    const table = tableRef.current;
+    if (!table) return;
+    table.querySelectorAll('td.cell-sel').forEach((td) => td.classList.remove('cell-sel'));
+    if (!rangeBounds) return;
+    let last = null;
+    table.querySelectorAll('tbody tr[data-drop-kind="row"]').forEach((tr) => {
+      const r = Number(tr.dataset.dropI);
+      if (r < rangeBounds.rMin || r > rangeBounds.rMax) return;
+      for (let c = rangeBounds.cMin; c <= rangeBounds.cMax; c += 1) tr.children[c]?.classList.add('cell-sel');
+      last = tr;
+    });
+    const box = table.parentElement;
+    const cell = last?.children[rangeBounds.cMin];
+    if (!box || !cell) return;
+    const b = box.getBoundingClientRect();
+    const rc = cell.getBoundingClientRect();
+    const top = Math.round(last.getBoundingClientRect().bottom - b.top + box.scrollTop + 4);
+    const left = Math.round(rc.left - b.left + box.scrollLeft);
+    if (!sumBarPos || sumBarPos.top !== top || sumBarPos.left !== left) setSumBarPos({ top, left });
+  });
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') setCellRange(null); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+  // 줄 수가 바뀌어 범위가 표 밖으로 나가면 잘라서 센다.
+  const rangeSummary = (() => {
+    if (!rangeBounds) return null;
+    const rows = visibleRows.slice(rangeBounds.rMin, rangeBounds.rMax + 1);
+    const keys = renderedKeys.slice(rangeBounds.cMin, rangeBounds.cMax + 1);
+    const perKey = keys.filter((k) => SUM_KEYS[k]).map((k) => {
+      // 빈 칸은 세지 않는다: 숫자 칸은 0이 빈 칸으로 보이고, 가공시간은 시간(H:MM)이 없는 칸.
+      const nums = rows.map(({ item }) => (k === 'processingTime' ? timeToMinutes(item[k]) : Number(item[k]) || null))
+        .filter((v) => v !== null && Number.isFinite(v));
+      const sum = nums.reduce((a, b) => a + b, 0);
+      const fmt = (v) => (k === 'processingTime' ? minutesToHM(v) : Number(v.toFixed(2)).toLocaleString());
+      return { label: SUM_KEYS[k], count: nums.length, sum: fmt(sum), avg: nums.length ? fmt(sum / nums.length) : '' };
+    });
+    return { cells: rows.length * keys.length, rows: rows.length, perKey };
+  })();
+
   const menuColumn = menu && ITEM_COLUMNS.find((c) => c.key === menu.key);
   // 합계와 장 수는 지금 보이는 줄 기준 — 출력도 보이는 줄만 찍히므로 화면과 인쇄물이 같다.
   const totals = computeTotals(visibleRows.map((r) => r.item));
@@ -615,6 +699,7 @@ function TransactionItemsTable({
       )}
       <div className="data-table-container">
       <table ref={tableRef} className="data-table data-table--compact"
+        onPointerDownCapture={handleCellPointerDown}
         style={tableWidth ? { width: `${tableWidth}px`, minWidth: 0 } : undefined}>
         <thead>
           <tr>
@@ -857,6 +942,20 @@ function TransactionItemsTable({
           {printPages > 1 && renderPageTotal(printPages)}
         </tbody>
       </table>
+      {rangeSummary && (
+        <div className="cell-sum-bar" role="status"
+          style={sumBarPos ? { top: sumBarPos.top, left: sumBarPos.left } : { visibility: 'hidden' }}>
+          <span><b>{rangeSummary.cells}칸</b> 선택 ({rangeSummary.rows}줄)</span>
+          {rangeSummary.perKey.length === 0 && <span className="cell-sum-bar__muted">숫자 칸(수량·가공시간·단가·공급가액·세액)을 포함해 고르면 합계가 보입니다</span>}
+          {rangeSummary.perKey.map((p) => (
+            <span key={p.label}>
+              {p.label} <b>합계 {p.sum}</b>
+              <span className="cell-sum-bar__muted"> · 평균 {p.avg || '-'} · 값 {p.count}개</span>
+            </span>
+          ))}
+          <button className="btn" onClick={() => setCellRange(null)} title="고른 칸 지우기 (Esc)"><X size={12} /></button>
+        </div>
+      )}
       <div className="item-totals">
         <div className="item-totals__cell">
           <span className="item-totals__label">계</span>

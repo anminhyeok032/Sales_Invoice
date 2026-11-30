@@ -216,7 +216,7 @@ export function setMergeOptions(options) {
 }
 
 // 'H:MM' 글자 -> 분. 한 칸에 여러 개('1면 1:10 / 2면 6:20'처럼)가 들어 있으면 그 시간들의 합. 시간이 없으면 null.
-function timeToMinutes(text) {
+export function timeToMinutes(text) {
   const tokens = String(text ?? '').match(/\d+:\d{1,2}/g);
   if (!tokens) return null;
   return tokens.reduce((sum, t) => {
