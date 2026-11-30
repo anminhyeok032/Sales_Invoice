@@ -30,6 +30,11 @@ export function sortCompanies(companies, key, dir = 'asc') {
     .map((r) => r.company);
 }
 
+// 여러 기준: keys = [{ key, dir }, …] 앞쪽이 1순위. 뒤에서부터 차례로 안정 정렬하면 앞쪽 기준이 우선한다.
+export function sortCompaniesByKeys(companies, keys) {
+  return [...keys].reverse().reduce((list, k) => sortCompanies(list, k.key, k.dir), companies);
+}
+
 export function formatCreatedDate(company) {
   const t = companyCreatedAt(company);
   if (!t) return '';

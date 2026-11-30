@@ -953,3 +953,6 @@ body.is-col-resizing, body.is-col-resizing * { cursor: col-resize !important; us
 /* 확인 중 표시의 도는 아이콘 */
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 1s linear infinite; }
+
+/* 여러 기준 정렬의 순위 표시(↑1, ↓2) */
+.sort-rank { margin-left: 2px; padding: 0 3px; border-radius: 3px; background: #dbeafe; color: #1d4ed8; font-size: 0.625rem; font-weight: 700; line-height: 1.4; }

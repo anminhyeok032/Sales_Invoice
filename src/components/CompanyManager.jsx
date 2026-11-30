@@ -6,7 +6,7 @@ import {
 } from '../lib/companyExcelSync';
 import CollapsibleCard from './CollapsibleCard';
 import { useTransparentStamp } from '../lib/stampImage';
-import { sortCompanies, formatCreatedDate } from '../lib/companySort';
+import { sortCompaniesByKeys, formatCreatedDate } from '../lib/companySort';
 
 function CompanyManager() {
   const {
@@ -182,18 +182,23 @@ function CompanyManager() {
 
   // 거래처 목록 정렬: 상호 / 등록일. 머리글을 누를 때마다 (처음 방향) -> 반대 방향 -> 정렬 없음(목록 순서)
   // 순으로 바뀐다. 보이는 순서만 바꾸고 목록 자체(엑셀에 저장되는 순서)는 그대로다.
-  const [companySort, setCompanySort] = useState({ key: '', dir: 'asc' });
+  // 여러 기준 정렬: [{ key, dir }, …] 앞쪽이 1순위. 칸 제목을 누르면 그 칸이 1순위가 되고(누를 때마다 오름/내림/빼기),
+  // 전에 고른 칸은 2순위로 남는다.
+  const [companySort, setCompanySort] = useState([]);
   const companyTableRef = useRef(null);
   const toggleCompanySort = (key) => setCompanySort((prev) => {
     const first = key === 'created' ? 'desc' : 'asc';   // 등록일은 최근 것이 먼저
-    if (prev.key !== key) return { key, dir: first };
-    if (prev.dir === first) return { key, dir: first === 'asc' ? 'desc' : 'asc' };
-    return { key: '', dir: 'asc' };
+    const cur = prev.find((k) => k.key === key);
+    const rest = prev.filter((k) => k.key !== key);
+    if (!cur) return [{ key, dir: first }, ...rest];
+    if (cur.dir === first) return [{ key, dir: first === 'asc' ? 'desc' : 'asc' }, ...rest];
+    return rest;
   });
-  const sortedCompanies = sortCompanies(companies, companySort.key, companySort.dir);
+  const sortedCompanies = sortCompaniesByKeys(companies, companySort);
   const sortHeader = (key, label) => {
-    const on = companySort.key === key;
-    const Icon = !on ? ArrowUpDown : companySort.dir === 'asc' ? ArrowUp : ArrowDown;
+    const rank = companySort.findIndex((k) => k.key === key);
+    const on = rank >= 0;
+    const Icon = !on ? ArrowUpDown : companySort[rank].dir === 'asc' ? ArrowUp : ArrowDown;
     return (
       <button
         type="button" className="th-filter"
@@ -201,7 +206,7 @@ function CompanyManager() {
         title={`${label} 기준 정렬 (눌러서 오름/내림/해제)`}
         style={on ? { backgroundColor: '#dbeafe', color: '#1d4ed8' } : undefined}
       >
-        <span>{label}</span><Icon size={11} />
+        <span>{label}</span><Icon size={11} />{on && companySort.length > 1 && <span className="sort-rank">{rank + 1}</span>}
       </button>
     );
   };
@@ -211,7 +216,7 @@ function CompanyManager() {
     addCompany({ name: '새 회사', regNo: '', president: '', address: '', businessType: '', businessItem: '', phone: '' });
     // 새 거래처는 목록 맨 위에 들어간다. 정렬이 걸려 있으면 엉뚱한 자리로 가서 못 찾으므로 정렬을 풀고,
     // 곧바로 그 줄의 상호 칸에 커서를 둔다.
-    setCompanySort({ key: '', dir: 'asc' });
+    setCompanySort([]);
     setTimeout(() => {
       const input = companyTableRef.current?.querySelector('tbody tr input');
       input?.focus();

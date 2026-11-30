@@ -4,7 +4,7 @@ import { useDragReorder } from '../hooks/useDragReorder';
 import ColumnFilterMenu from './ColumnFilterMenu';
 import FitInput from './FitInput';
 import NumberInput from './NumberInput';
-import { ITEM_COLUMNS, filterItems, isFilterActive, sortItemsBy, applyToVisible, createItemForFilters } from '../lib/itemTableView';
+import { ITEM_COLUMNS, filterItems, isFilterActive, sortItemsByKeys, pushSortKey, applyToVisible, createItemForFilters } from '../lib/itemTableView';
 import {
   reorderItems,
   mergeItems,
@@ -64,7 +64,9 @@ function TransactionItemsTable({
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
 
   // 컬럼별 필터: { [컬럼키]: 체크된 값들 }. 값이 없으면 그 컬럼은 필터 없음.
-  const [menu, setMenu] = useState(null);   // { key, anchor: 컬럼 제목 요소 }
+  const [menu, setMenu] = useState(null);
+  // 지금까지 정렬한 칸들(앞쪽이 1순위). 표 제목에 ↑1 ↓2처럼 보인다. '정렬 기준 지우기'로 비운다.
+  const [sortKeys, setSortKeys] = useState([]);   // { key, anchor: 컬럼 제목 요소 }
 
   // 세액 칸은 평소 숨긴다(거의 안 쓴다). 사용자가 "입력"을 눌렀거나, 이미 세액이 든 줄이
   // 있으면 보인다 — 값이 있는데 칸이 안 보여서 모르고 인쇄하는 일이 없도록.
@@ -538,6 +540,13 @@ function TransactionItemsTable({
           </label>
         ))}
         <span style={{ color: '#94a3b8' }}>합친 줄을 펼치면 그 줄만 따로 고를 수 있습니다</span>
+        {sortKeys.length > 0 && (
+          <button className="btn" style={{ padding: '0.1rem 0.5rem', fontSize: '0.75rem' }}
+            onClick={() => setSortKeys([])}
+            title="다음 정렬을 새로 시작합니다(지금 줄 순서는 그대로)">
+            정렬 기준 지우기 ({sortKeys.map((k, i) => `${i + 1}.${ITEM_COLUMNS.find((c) => c.key === k.key)?.label.join('')}${k.dir === 'asc' ? '↑' : '↓'}`).join(' ')})
+          </button>
+        )}
         {savedWidths && (
           <button className="btn" style={{ marginLeft: 'auto', padding: '0.1rem 0.5rem', fontSize: '0.75rem' }}
             onClick={() => setItemColumnWidths(null)}
@@ -618,6 +627,7 @@ function TransactionItemsTable({
             <th data-col="handle" style={{ width: widthOf('handle', '58px') }} title="▶: 합쳐진 원본 펼치기 / ⋮: 잡고 끌어서 옮기기·합치기">이동</th>
             {columns.map((col) => {
               const on = Array.isArray(filters[col.key]);
+              const rank = sortKeys.findIndex((k) => k.key === col.key);
               return (
                 <React.Fragment key={col.key}>
                 <th
@@ -639,6 +649,11 @@ function TransactionItemsTable({
                         <React.Fragment key={line}>{i > 0 && <br />}{line}</React.Fragment>
                       ))}
                     </span>
+                    {rank >= 0 && sortKeys.length > 0 && (
+                      <span className="sort-rank" title={`정렬 ${rank + 1}순위 (${sortKeys[rank].dir === 'asc' ? '오름차순' : '내림차순'})`}>
+                        {sortKeys[rank].dir === 'asc' ? '↑' : '↓'}{sortKeys.length > 1 ? rank + 1 : ''}
+                      </span>
+                    )}
                     {on ? <Filter size={10} /> : <ChevronDown size={10} />}
                   </button>
                   {resizer(col.key)}
@@ -906,7 +921,13 @@ function TransactionItemsTable({
           items={items}
           selected={filters[menuColumn.key] ?? null}
           anchorEl={menu.anchor}
-          onSort={(dir) => { clearSelection(); applyToView((v) => sortItemsBy(v, menuColumn.key, dir)); }}
+          onSort={(dir) => {
+            // 여러 칸 정렬: 방금 고른 칸이 1순위, 전에 정렬한 칸들은 2·3순위로 남아 같은 값끼리의 순서를 정한다.
+            const keys = pushSortKey(sortKeys, menuColumn.key, dir);
+            setSortKeys(keys);
+            clearSelection();
+            applyToView((v) => sortItemsByKeys(v, keys));
+          }}
           onApply={(selected) => setColumnFilter(menuColumn.key, selected)}
           onClose={() => setMenu(null)}
         />

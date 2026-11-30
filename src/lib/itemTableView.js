@@ -89,6 +89,29 @@ export function sortItemsBy(items, key, direction = 'asc') {
   return direction === 'desc' ? sorted.reverse() : sorted;
 }
 
+// 여러 기준 정렬: keys = [{ key, dir }, …] 앞쪽이 먼저(1순위). 1순위가 같은 줄끼리는 2순위로, … 모두 같으면
+// 원래 순서를 지킨다(안정 정렬).
+export function sortItemsByKeys(items, keys) {
+  const specs = keys.map(({ key, dir }) => ({
+    key, sign: dir === 'desc' ? -1 : 1, numeric: ITEM_COLUMNS.find((c) => c.key === key)?.numeric,
+  }));
+  return items
+    .map((item, i) => ({ item, i }))
+    .sort((a, b) => {
+      for (const s of specs) {
+        const c = compare(valueKey(a.item, s.key), valueKey(b.item, s.key), s.numeric);
+        if (c) return s.sign * c;
+      }
+      return a.i - b.i;
+    })
+    .map((r) => r.item);
+}
+
+// 정렬 기준 목록에 key를 dir로 넣는다: 방금 고른 칸이 1순위가 되고, 전에 고른 칸들은 그 뒤 순위로 밀린다(최대 4개).
+export function pushSortKey(keys, key, dir) {
+  return [{ key, dir }, ...keys.filter((k) => k.key !== key)].slice(0, 4);
+}
+
 // filters: { [columnKey]: string[] }  — 그 칸에서 체크된 값들.
 // 반환값은 원래 인덱스를 달고 있는 목록. 편집/삭제가 원본 배열을 가리켜야 하기 때문.
 export function filterItems(items, filters) {

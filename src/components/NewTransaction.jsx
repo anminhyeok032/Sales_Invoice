@@ -18,7 +18,7 @@ import { applyOverride, patchFor, withPatch } from '../lib/partyOverride';
 
 // Column layout can vary between NC가공일지 workbooks; header text is matched
 // against these aliases so reordered/renamed columns still resolve correctly.
-// Only fields actually consumed below are listed (장비/제품No/외주 are unused today).
+// Only fields actually consumed below are listed (장비/외주/비고 are unused today).
 // 헤더는 공백/줄바꿈/기호를 지운 뒤 비교한다. 실제 파일의 헤더는 '코어' 줄바꿈 '및 전극'이라
 // 지우고 나면 '코어및전극'이 되는데, 예전에는 별칭에 '코어'만 있어서 이 칸이 통째로 무시되고 있었다.
 const NC_LOG_FIELD_DEFS = [
@@ -27,9 +27,9 @@ const NC_LOG_FIELD_DEFS = [
   { key: 'moldNo', aliases: ['금형No', '금형번호', '금형'], fallbackIndex: 3 },
   { key: 'newOrMod', aliases: ['신작or수정', '신작or수정or자사불량', '신작/수정', '신작수정', '구분'], fallbackIndex: 4 },
   { key: 'core', aliases: ['코어및전극', '코어/전극', '코어', '전극'], contains: ['코어', '전극'], fallbackIndex: 6 },
+  { key: 'productNo', aliases: ['제품No', '제품번호', '제품'], fallbackIndex: 7 },
   { key: 'qty', aliases: ['수량', '수량(EA)'], fallbackIndex: 8 },
   { key: 'processingTime', aliases: ['가공시간', '가공 시간'], fallbackIndex: 9 },
-  { key: 'note', aliases: ['비고', '메모', '특이사항'], fallbackIndex: 11 },
 ];
 
 // 엑셀을 읽어서 항목을 만드는 방식의 버전. 방식을 바꿀 때마다 올린다.
@@ -37,7 +37,8 @@ const NC_LOG_FIELD_DEFS = [
 // 보인다. 저장된 결과의 버전(excelParserVersion)이 이 값보다 낮으면 옛 방식으로 읽은 것이다.
 //   2: 품목에 '코어 및 전극'과 구분을 붙임 / 업로드하면 '데이터시트'가 아니라 월 시트를 연다
 //   3: 띄어쓰기만 다른 업체 이름('ABC'와 '  ABC')을 한 업체로 묶음
-const NC_PARSER_VERSION = 3;
+//   4: 품목에 구분 '신작'은 붙이지 않음(수정·자사불량 등만) / 규격은 비고가 아니라 '제품 No.' 칸
+const NC_PARSER_VERSION = 4;
 
 // 업로드한 통합문서에서 처음에 열 시트. 가공일지에는 월 시트(1월~12월) 앞에 입력 선택지를 적어 둔
 // '데이터시트' 같은 보조 시트가 있을 수 있다. 맨 첫 시트를 그냥 열면 그 보조 시트가 가공일지 데이터로
@@ -221,11 +222,13 @@ function NewTransaction() {
       const qty = (columnMap.qty != null && row[columnMap.qty]) || 0;
       const rawProcessingTime = columnMap.processingTime != null ? row[columnMap.processingTime] : undefined;
       const unit = 'EA';
-      const note = (columnMap.note != null && row[columnMap.note]) || '';
+      const productNo = (columnMap.productNo != null && row[columnMap.productNo]) || '';
 
-      // 품목 = 금형No 코어 및 전극 구분(신작·수정…) — 띄어쓰기 한 칸으로 잇는다. 빈 칸은 건너뛴다.
-      // 구분은 화면 확인용 칸(newOrMod)에도 따로 남기지만, 품목에도 붙어서 명세서에 인쇄된다.
-      const itemName = [moldNo, core, newOrMod]
+      // 품목 = 금형No 코어 및 전극 구분(수정·자사불량…) — 띄어쓰기 한 칸으로 잇는다. 빈 칸은 건너뛴다.
+      // 구분이 '신작'이면 품목에 붙이지 않는다(대부분이 신작이라 붙일 의미가 없다). 구분은 화면 확인용
+      // 칸(newOrMod)에는 그대로 남는다.
+      const kind = String(newOrMod).trim();
+      const itemName = [moldNo, core, kind === '신작' ? '' : kind]
         .map((part) => String(part).trim())
         .filter(Boolean)
         .join(' ');
@@ -235,7 +238,8 @@ function NewTransaction() {
       const item = {
         date: formattedDate || '',
         name: itemName,
-        spec: note,
+        // 규격 = 가공일지의 '제품 No.'(예전에는 비고 칸을 넣었다)
+        spec: String(productNo).trim(),
         unit: unit,
         qty: Number(qty) || 0,
         price: 0,
