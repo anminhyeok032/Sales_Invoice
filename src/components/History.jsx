@@ -4,7 +4,7 @@ import { openPrintPreview } from '../lib/printPreview';
 import { useItemFilters } from '../hooks/useItemFilters';
 import { filterItems, isFilterActive, filtersKey } from '../lib/itemTableView';
 import TransactionPrintTemplate from './TransactionPrintTemplate';
-import { Printer, Trash2, Plus, Save, Link2, Unlink, DatabaseBackup, Download, Upload, FileSpreadsheet, ChevronDown, ChevronRight, Copy, RefreshCw, Settings, CheckCircle2 } from 'lucide-react';
+import { Printer, Trash2, Plus, Save, Link2, Unlink, DatabaseBackup, Download, Upload, FileSpreadsheet, Copy, RefreshCw, Settings, CheckCircle2, X } from 'lucide-react';
 import {
   useJsonBackupStatus, reconnectJsonBackup, disconnectJsonBackup, writeJsonNow,
   downloadBackup, parseBackup, summarizeRestore, applyRestore,
@@ -29,7 +29,8 @@ import { PartiesPanel } from './StatementPartiesCard';
 import PrintOptions from './PrintOptions';
 import { announceSave } from '../lib/saveFeedback';
 import { loadChangeLog, loadTrash } from '../lib/transactionDb';
-import { groupKeyOf, buildGroupView, effectiveTitle } from '../lib/statementPages';
+import { groupKeyOf, buildGroupView, effectiveTitle, effectiveDate, pageFieldsOf, createdOrder } from '../lib/statementPages';
+import { PRINT_ROWS_PER_PAGE } from '../lib/transactionItems';
 
 // 한 번에 그리는 최대 줄 수. 가져온 내역이 수천 건이라 전부 그리면 목록이 버벅인다.
 const VISIBLE_LIMIT = 500;
@@ -72,10 +73,12 @@ const pickPrinted = (p) => Object.fromEntries(PRINTED_FIELDS.map((f) => [f, p?.[
 
 function History() {
   const {
-    transactions, transactionsLoaded, lastSaved, companies, deleteTransaction, deleteTransactions, saveStatement,
+    transactions, transactionsLoaded, lastSaved, companies, deleteTransaction, saveStatement,
     importTransactions, setCompanies,
   } = useStore();
   const [selectedTx, setSelectedTx] = useState(null);
+  // 창에서 공급자·공급받는자·비고 설정을 바꿨는지(닫을 때 저장 안 한 수정이 있는지 묻는 데 쓴다).
+  const [partiesDirty, setPartiesDirty] = useState(false);
   // 저장할 때 골랐던 공급자로 다시 찍는다. 예전 프로그램에서 가져온 내역처럼 기록이
   // 없거나, 그 공급자를 지웠으면 기본 공급자.
   const supplier = useStore((state) => resolveSupplier(state, selectedTx?.supplierId));
@@ -101,9 +104,12 @@ function History() {
   // 이 명세서의 출력 설정(비고 칸) — 고정 값이 없으면 지금 기본 설정
   const globalPrintOptions = useStore((state) => state.printOptions);
   const txPrintOptions = selectedTx?.snapshot?.printOptions || globalPrintOptions;
-  const setTxPrintOptions = (patch) => setSelectedTx({
-    ...selectedTx, snapshot: { ...(selectedTx.snapshot || {}), printOptions: { ...txPrintOptions, ...patch } },
-  });
+  const setTxPrintOptions = (patch) => {
+    setPartiesDirty(true);
+    setSelectedTx({
+      ...selectedTx, snapshot: { ...(selectedTx.snapshot || {}), printOptions: { ...txPrintOptions, ...patch } },
+    });
+  };
   // 저장할 때 명세서에 고정할 값: 지금 화면에 보이는(찍히는) 그대로.
   const snapshotForSave = () => ({
     ...(selectedTx.snapshot || {}),
@@ -116,11 +122,13 @@ function History() {
   const chooseSupplier = (id) => {
     const snapshot = selectedTx.snapshot ? { ...selectedTx.snapshot } : undefined;
     if (snapshot) delete snapshot.supplier;
+    setPartiesDirty(true);
     setSelectedTx({ ...selectedTx, supplierId: id, snapshot });
   };
   const chooseReceiver = (id) => {
     const snapshot = selectedTx.snapshot ? { ...selectedTx.snapshot } : undefined;
     if (snapshot) delete snapshot.receiver;
+    setPartiesDirty(true);
     setSelectedTx({ ...selectedTx, receiverId: id, snapshot });
   };
   const printRef = useRef();
@@ -136,7 +144,8 @@ function History() {
   const [companySearch, setCompanySearch] = useState('');   // 검색어
   // 검색 기준: 'all' 상호·제목·내용 / 'name' 상호만 / 'text' 제목·내용(품목·규격)
   const [searchScope, setSearchScope] = useState('all');
-  const [sortKey, setSortKey] = useState('date');   // date | name | amount
+  // '' = 정렬 안 함: 저장한 순서(처음 저장한 시각, lib/statementPages.createdOrder). 내림차순이면 최근 저장이 위.
+  const [sortKey, setSortKey] = useState('');   // '' | date | name | amount
   const [sortDesc, setSortDesc] = useState(true);
 
   // 목록 한 줄에 보여줄 값. 기존 프로그램 목록처럼 작성일자 / 내용 / 상호명 / 금액 / 세액 / 합계.
@@ -161,6 +170,7 @@ function History() {
         ...r,
         searchTitle: norm(tx.title || firstPageTitle.get(groupKeyOf(tx))?.title),
         searchContent: norm(lines.map((it) => `${it.name || ''} ${it.spec || ''}`).join('|')),
+        order: createdOrder(tx),
       };
     });
   }, [transactions, companies, receiverAliases]);
@@ -200,16 +210,19 @@ function History() {
   //  - 그 명세서가 지금 조건에 가려지면 기간/거래처 조건을 풀어서 목록에 보이게 하고
   //  - 그 명세서를 열어 둔 상태였으면 저장된 최신 내용으로 바꾼다.
   const [seenSaveSeq, setSeenSaveSeq] = useState(lastSaved?.seq || 0);
+  // 창에서 '이 장 저장'을 한 경우: 창은 그대로 둔다(다른 장에 고친 것이 아직 저장 전일 수 있다).
+  const [keepOpenSeq, setKeepOpenSeq] = useState(0);
   if (lastSaved && lastSaved.seq !== seenSaveSeq) {
     setSeenSaveSeq(lastSaved.seq);
+    const keepOpen = lastSaved.seq === keepOpenSeq;
     const savedRow = rows.find((r) => r.tx.id === lastSaved.id);
     if (savedRow) {
       if (companyFilter && savedRow.name !== companyFilter) setCompanyFilter('');
       if (searchKey && !matchesSearch(savedRow)) setCompanySearch('');
       if (!isWithinRange(savedRow.tx.date, fromKey, toKey)) { setFromDate(''); setToDate(''); }
-      if (selectedTx?.id === savedRow.tx.id) setSelectedTx(savedRow.tx);
+      if (!keepOpen && selectedTx?.id === savedRow.tx.id) setSelectedTx(savedRow.tx);
       // 묶음 전체를 열어 둔 상태에서 그 묶음이 다른 화면에서 다시 저장됐으면 새 장들로 바꿔 연다.
-      if (selectedTx?.groupView && selectedTx.groupView === groupKeyOf(savedRow.tx)) {
+      if (!keepOpen && selectedTx?.groupView && selectedTx.groupView === groupKeyOf(savedRow.tx)) {
         const members = transactions.filter((t) => groupKeyOf(t) === selectedTx.groupView)
           .sort((a, b) => (a.page || 1) - (b.page || 1));
         setSelectedTx(members.length > 1 ? buildGroupView(members) : members[0]);
@@ -219,22 +232,27 @@ function History() {
 
   const filtered = useMemo(() => {
     const dir = sortDesc ? -1 : 1;
+    const bySave = (a, b) => a.order - b.order;
     const cmp = {
+      '': bySave,
       date: (a, b) => a.dateKey.localeCompare(b.dateKey),
       name: (a, b) => a.sortName.localeCompare(b.sortName, 'ko'),
       amount: (a, b) => a.total - b.total,
-    }[sortKey];
+    }[sortKey] || bySave;
+    // 같으면 저장 순서, 그래도 같으면(한 번에 저장한 장들) 장 순서대로
     return rows
       .filter((r) => (activeCompany ? r.name === activeCompany : true))
       .filter(matchesSearch)
       .filter((r) => isWithinRange(r.tx.date, fromKey, toKey))
-      .sort((a, b) => dir * cmp(a, b) || dir * a.dateKey.localeCompare(b.dateKey));
+      .sort((a, b) => dir * cmp(a, b) || dir * bySave(a, b)
+        || (groupKeyOf(a.tx) === groupKeyOf(b.tx) ? (a.tx.page || 1) - (b.tx.page || 1) : 0)
+        || dir * a.dateKey.localeCompare(b.dateKey));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, activeCompany, searchKey, searchScope, fromKey, toKey, sortKey, sortDesc]);
 
-  // 장 단위로 나눠 저장한 명세서(lib/statementPages.js)는 목록에서 한 묶음으로 보인다: 묶음 줄 아래에 장마다 한 줄.
-  // 묶음 줄을 누르면 모든 장을 이어 붙인 명세서 전체가, 장 줄을 누르면 그 장만 열린다. 묶음 줄의 ▼로 접는다.
-  // 장 번호는 지금 남아 있는 장들 사이의 순서다(한 장을 지워도 번호가 비지 않게).
+  // 장 단위로 나눠 저장한 명세서(lib/statementPages.js)도 목록에서는 묶지 않고 장마다 한 줄이다. 장 줄에는 몇 번째
+  // 장인지(직접 쓴 장 번호, 없으면 묶음 안의 순서)가 보인다. 줄을 누르면 그 명세서 전체(모든 장)가 창으로 열리고
+  // 누른 장으로 내려간다 — 창에서 장 하나만 저장하거나 전체를 저장한다.
   const membersByKey = useMemo(() => {
     const map = new Map();
     transactions.forEach((t) => {
@@ -245,39 +263,40 @@ function History() {
     map.forEach((list) => list.sort((a, b) => (a.page || 1) - (b.page || 1)));
     return map;
   }, [transactions]);
-  const rowById = useMemo(() => new Map(rows.map((r) => [r.tx.id, r])), [rows]);
-  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
-  const toggleGroup = (key) => setCollapsedGroups((prev) => {
-    const next = new Set(prev);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
   const titleOf = (tx) => {
     const members = membersByKey.get(groupKeyOf(tx)) || [tx];
     // 그 장에 쓴 제목, 비어 있으면 1장 제목
     return effectiveTitle([tx.title], 0) || effectiveTitle([members[0]?.title], 0);
   };
-  const displayRows = useMemo(() => {
-    const shownByKey = new Map();
-    filtered.forEach((r) => {
-      const k = groupKeyOf(r.tx);
-      if (!shownByKey.has(k)) shownByKey.set(k, []);
-      shownByKey.get(k).push(r);
-    });
-    const out = [];
-    const seen = new Set();
-    filtered.forEach((r) => {
-      const key = groupKeyOf(r.tx);
-      if (seen.has(key)) return;
-      seen.add(key);
-      const members = membersByKey.get(key) || [r.tx];
-      if (members.length <= 1) { out.push({ kind: 'single', r, members }); return; }
-      const shown = shownByKey.get(key).sort((a, b) => members.indexOf(a.tx) - members.indexOf(b.tx));
-      out.push({ kind: 'group', key, members, shown });
-      if (!collapsedGroups.has(key)) shown.forEach((c) => out.push({ kind: 'page', r: c, key, members }));
-    });
-    return out;
-  }, [filtered, membersByKey, collapsedGroups]);
+  // 장 번호 표시: 직접 쓴 번호, 없으면 묶음 안의 순서(장이 하나뿐이고 번호도 없으면 표시 안 함).
+  const pageNoOf = (tx) => {
+    const members = membersByKey.get(groupKeyOf(tx)) || [tx];
+    const label = String(tx.pageLabel || '').trim();
+    if (label) return { text: `${label}장`, of: members.length };
+    return members.length > 1 ? { text: `${members.indexOf(tx) + 1}장`, of: members.length } : null;
+  };
+
+  // 명세서 창 열기: 장이 여럿이면 묶음 전체를 열고 누른 장으로 내려간다.
+  const [focusPage, setFocusPage] = useState({ page: 1, n: 0 });
+  const openTx = (tx) => {
+    const members = membersByKey.get(groupKeyOf(tx)) || [tx];
+    setPartiesDirty(false);
+    if (members.length > 1) {
+      setSelectedTx(buildGroupView(members));
+      setFocusPage((f) => ({ page: members.indexOf(tx) + 1, n: f.n + 1 }));
+    } else {
+      setSelectedTx(tx);
+      setFocusPage((f) => ({ page: 1, n: f.n + 1 }));
+    }
+  };
+  const modalBodyRef = useRef(null);
+  useEffect(() => {
+    const body = modalBodyRef.current;
+    if (!body || !focusPage.n) return;
+    const row = focusPage.page > 1 && body.querySelector(`tr.page-title-row[data-page="${focusPage.page}"]`);
+    if (row) row.scrollIntoView({ block: 'start' });
+    else body.scrollTop = 0;
+  }, [focusPage]);
 
   // 아래 고정 줄: 지금 조회된 목록 전체의 매출 합계(화면에 다 그리지 않은 줄까지).
   const listTotals = useMemo(() => filtered.reduce(
@@ -514,8 +533,11 @@ function History() {
   };
 
   // 장마다 쓴 제목. 묶음 전체를 열었으면 장마다, 한 장을 열었으면 그 장 하나(+ 12줄을 넘겨 늘어난 장).
-  const editTitles = selectedTx ? (selectedTx.pageTitles ?? [selectedTx.title || '']) : [];
+  // 장마다 쓴 작성일자(비우면 명세서 작성일자)·장 번호(비우면 순서)도 같은 방식으로 든다.
+  const { titles: editTitles, dates: editDates, labels: editLabels } = pageFieldsOf(selectedTx);
   const setEditTitles = (titles) => setSelectedTx({ ...selectedTx, pageTitles: titles });
+  const setEditDates = (dates) => setSelectedTx({ ...selectedTx, pageDates: dates });
+  const setEditLabels = (labels) => setSelectedTx({ ...selectedTx, pageLabels: labels });
   // 한 장만 열었을 때 그 장이 묶음의 몇 번째 장인지, 1장 제목(비워 둔 장이 따라갈 제목).
   const openedMembers = selectedTx && !selectedTx.groupView ? (membersByKey.get(groupKeyOf(selectedTx)) || []) : [];
   const openedPageNo = openedMembers.length > 1 ? openedMembers.findIndex((m) => m.id === selectedTx.id) + 1 : 1;
@@ -553,7 +575,7 @@ function History() {
     const snap = { ...snapshotForSave() };
     delete snap.at;
     return JSON.stringify({
-      items: printItems, titles: editTitles, date: selectedTx.date,
+      items: printItems, titles: editTitles, dates: editDates, labels: editLabels, date: selectedTx.date,
       supplierId: selectedTx.supplierId, receiverId: selectedTx.receiverId,
       receiverOverride: selectedTx.receiverOverride, supplierOverride: selectedTx.supplierOverride,
       snap, filters: filtersKey(itemFilters),
@@ -576,7 +598,9 @@ ${question}`);
   const handleSave = () => {
     if (!selectedTx) return;
     if (!confirmResave(itemsFiltered ? '그래도 새 명세서로 하나 더 저장할까요?' : '그래도 다시 저장할까요?')) return;
-    const statement = { ...selectedTx, pageTitles: editTitles, snapshot: snapshotForSave() };
+    const statement = {
+      ...selectedTx, pageTitles: editTitles, pageDates: editDates, pageLabels: editLabels, snapshot: snapshotForSave(),
+    };
 
     if (!itemsFiltered) {
       // 필터가 없으면 이 명세서를 그대로 갱신한다. 12줄이 넘으면 장마다 나눠 저장한다(store.saveStatement).
@@ -585,12 +609,13 @@ ${question}`);
       if (changedElsewhere() && !window.confirm(
         '이 명세서를 연 뒤에 다른 곳(다른 창이나 기존 프로그램 데이터 다시 읽기)에서 이 명세서가 바뀌었습니다.\n'
         + '지금 화면의 내용으로 저장하면 그쪽에서 바꾼 내용은 덮어써집니다(변경 기록에는 남습니다).\n\n'
-        + '그래도 저장할까요? [취소]: 저장하지 않음 — 다시 열면 바뀐 내용이 보입니다. \'복사해서 새로 저장\'으로 따로 남길 수도 있습니다.')) return;
+        + '그래도 저장할까요? [취소]: 저장하지 않음 — 다시 열면 바뀐 내용이 보입니다. \'전체 따로 저장\'으로 따로 남길 수도 있습니다.')) return;
       const target = selectedTx.groupView
         ? { kind: 'group', key: selectedTx.groupView }
         : selectedTx.groupId ? { kind: 'page', id: selectedTx.id } : { kind: 'group', key: String(selectedTx.id) };
       const result = saveStatement(statement, target);
       justSavedRef.current = { pending: true };
+      setPartiesDirty(false);
       openAfterSave(result, Boolean(selectedTx.groupView));
       // 방금 저장한 것이 새 기준(다음 저장 때 비교)
       setTimeout(() => {
@@ -599,7 +624,7 @@ ${question}`);
         baselineRef.current = { id: base?.id ?? null, sig: savedSignature(base) };
       }, 0);
       announceSave('저장되었습니다', result.savedIds.length > 1
-        ? `수정된 내용을 ${result.savedIds.length}장으로 나눠 저장했습니다.`
+        ? `모든 장(${result.savedIds.length}장)을 저장했습니다.`
         : '수정된 내용이 안전하게 저장되었습니다.');
       return;
     }
@@ -609,21 +634,126 @@ ${question}`);
     // 다시 저장해도 언제나 또 하나의 새 명세서가 된다(이미 저장된 명세서는 바꾸지 않는다).
     const result = saveStatement({ ...statement, items: printItems, viewKey: filtersKey(itemFilters) }, { kind: 'new' });
     justSavedRef.current = { pending: true };
+    setPartiesDirty(false);
     // 저장된 상태를 바로 열어 보여준다. 다른 명세서가 선택되므로 필터는 저절로 풀린다.
     openAfterSave(result, true);
     announceSave('저장되었습니다', `필터 상태 그대로 ${printItems.length}줄을 새 명세서로 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. (원래 명세서 ${allItems.length}줄은 그대로 남아 있습니다)`);
   };
 
-  // 복사해서 저장: 지금 고친 내용(필터가 걸려 있으면 보이는 줄만)을 원래 명세서와 별개인 새 명세서로 저장한다.
+  // 전체 따로 저장: 지금 고친 내용(필터가 걸려 있으면 보이는 줄만)을 원래 명세서와 별개인 새 명세서로 저장한다.
   // 원래 명세서는 고친 것이 저장되지 않은 채 그대로 남는다. 새 명세서 작성에서 같은 달·같은 거래처로 다시 저장해도
-  // 이 사본이 덮어써지지 않는다(store/statementPages의 'copy').
+  // 이 사본이 덮어써지지 않는다(store/statementPages의 'copy'). 따로 저장한 것은 장 번호를 남기지 않는다.
   const handleSaveCopy = () => {
     if (!selectedTx) return;
-    if (!confirmResave('그래도 사본을 하나 더 만들까요?')) return;
-    const result = saveStatement({ ...selectedTx, pageTitles: editTitles, items: printItems, snapshot: snapshotForSave() }, { kind: 'copy' });
+    if (!confirmResave('그래도 따로 하나 더 저장할까요?')) return;
+    const result = saveStatement({
+      ...selectedTx, pageTitles: editTitles, pageDates: editDates, items: printItems, snapshot: snapshotForSave(),
+    }, { kind: 'copy' });
     justSavedRef.current = { pending: true };
+    setPartiesDirty(false);
     openAfterSave(result, true);
-    announceSave('복사해 저장했습니다', `${printItems.length}줄을 새 명세서로 복사해 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. 원래 명세서는 그대로입니다.`);
+    announceSave('따로 저장했습니다', `${printItems.length}줄을 원래 명세서와 별개인 새 명세서로 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. 원래 명세서는 그대로입니다.`);
+  };
+
+  // 지금 열린 명세서의 저장된 장들(장 순서대로). 묶음 보기면 그 묶음, 기록 하나면 그 기록.
+  const storedMembers = () => {
+    if (!selectedTx) return [];
+    const all = useStore.getState().transactions;
+    if (selectedTx.groupView) {
+      return all.filter((t) => groupKeyOf(t) === selectedTx.groupView).sort((a, b) => (a.page || 1) - (b.page || 1));
+    }
+    return all.filter((t) => t.id === selectedTx.id);
+  };
+
+  // 이 장 저장: 창에 보이는 그 장(장 머리 줄 아래 12줄)만 저장된 그 장에 덮어쓴다. 다른 장은 저장된 그대로이고,
+  // 다른 장에 고친 것은 창에 저장 전 상태로 남는다. 장 번호·제목·작성일자도 그 장 머리 줄에 쓴 대로.
+  const handleSavePage = (page, rows) => {
+    if (!selectedTx) return;
+    const label = String(editLabels[page - 1] || '').trim() || String(page);
+    if (itemsFiltered) {
+      window.alert('필터가 걸려 있으면 장 하나만 바꿔 저장할 수 없습니다(숨긴 줄이 그 장에서 빠집니다).\n'
+        + '필터를 풀고 저장하거나, \'이 장 따로 저장\'으로 새 명세서로 남기세요.');
+      return;
+    }
+    const members = storedMembers();
+    const target = members[page - 1];
+    if (!target) {
+      window.alert(`${label}장은 아직 저장되지 않은 새 장입니다. '전체 저장'으로 저장하세요.`);
+      return;
+    }
+    // 창의 장은 12줄씩 끊어 보인다. 다른 장에서 줄을 넣거나 지우면 장 사이의 줄이 밀려서, 이 장만 저장하면 줄이
+    // 겹치거나 빠진다(줄 수만으로는 알 수 없다). 그래서 다른 장들의 줄이 저장된 것과 똑같을 때만 이 장만 저장한다.
+    const rowsOf = (list) => JSON.stringify(list.flatMap((m) => m.items || []));
+    const viewBefore = selectedTx.items.slice(0, (page - 1) * PRINT_ROWS_PER_PAGE);
+    const viewAfter = selectedTx.items.slice(page * PRINT_ROWS_PER_PAGE);
+    if (JSON.stringify(viewBefore) !== rowsOf(members.slice(0, page - 1))
+      || JSON.stringify(viewAfter) !== rowsOf(members.slice(page))) {
+      window.alert(`다른 장에도 저장하지 않은 줄 수정이 있어서 ${label}장만 저장할 수 없습니다.\n`
+        + '(다른 장에서 줄을 넣거나 지우면 장마다 12줄씩 끊긴 줄이 밀려, 이 장만 저장하면 줄이 겹치거나 빠집니다)\n\n'
+        + '\'전체 저장\'으로 모든 장을 저장하세요.');
+      return;
+    }
+    if (changedElsewhere() && !window.confirm('이 명세서를 연 뒤에 다른 곳에서 이 명세서가 바뀌었습니다.\n'
+      + '이 장을 지금 화면의 내용으로 저장할까요? (그 장의 바뀐 내용은 덮어써집니다. 변경 기록에는 남습니다)')) return;
+    const pageDate = effectiveDate(editDates, page - 1, selectedTx.date);
+    const same = JSON.stringify(target.items || []) === JSON.stringify(rows)
+      && String(target.title || '') === String(editTitles[page - 1] || '')
+      && String(target.pageLabel || '') === String(editLabels[page - 1] || '').trim()
+      && String(target.date || '') === pageDate;
+    if (same && !window.confirm(`${label}장은 저장된 내용과 같습니다(바뀐 것이 없습니다).\n그래도 다시 저장할까요?`)) return;
+    saveStatement({
+      ...selectedTx,
+      items: rows,
+      date: pageDate,
+      pageTitles: [editTitles[page - 1] || ''],
+      pageDates: [],
+      pageLabels: [editLabels[page - 1] || ''],
+      snapshot: snapshotForSave(),
+    }, { kind: 'page', id: target.id });
+    setKeepOpenSeq(useStore.getState().lastSaved?.seq || 0);
+    setTimeout(() => { baselineRef.current = { id: selectedTx.id, sig: savedSignature(selectedTx) }; }, 0);
+    announceSave('저장되었습니다', `${label}장만 저장했습니다(${rows.length}줄). 다른 장은 저장된 그대로입니다.`);
+  };
+
+  // 이 장 따로 저장: 그 장(필터가 걸려 있으면 보이는 줄)을 장 번호 없이 한 장짜리 새 명세서로. 원래 명세서는 그대로.
+  const handleSavePageApart = (page, rows) => {
+    if (!selectedTx || !rows.length) return;
+    const title = effectiveTitle(editTitles, page - 1)
+      || (openedPageNo > 1 ? String(openedMembers[0]?.title || '').trim() : '');
+    saveStatement({
+      ...selectedTx,
+      items: rows,
+      date: effectiveDate(editDates, page - 1, selectedTx.date),
+      pageTitles: [title],
+      pageDates: [],
+      pageLabels: [],
+      viewKey: filtersKey(itemFilters),
+      snapshot: snapshotForSave(),
+    }, { kind: 'copy' });
+    announceSave('따로 저장했습니다', `${page}번째 장(${rows.length}줄)을 장 번호 없이 새 명세서로 저장했습니다. 원래 명세서는 그대로입니다.`);
+  };
+
+  // 창 닫기: 저장하지 않은 수정이 있으면 묻는다. 저장된 것과 비교한다(줄, 장마다의 제목·작성일자·장 번호,
+  // 공급자·공급받는자·비고 설정을 바꿨는지).
+  const viewSig = (tx) => {
+    if (!tx) return '';
+    const f = pageFieldsOf(tx);
+    const n = Math.max(f.titles.length, f.dates.length, f.labels.length,
+      Math.ceil((tx.items || []).length / PRINT_ROWS_PER_PAGE), 1);
+    const at = (list, i) => String(list[i] || '').trim();
+    return JSON.stringify({
+      items: tx.items || [],
+      pages: Array.from({ length: n }, (_, i) => [at(f.titles, i), effectiveDate(f.dates, i, tx.date), at(f.labels, i)]),
+    });
+  };
+  const closeTx = () => {
+    if (!selectedTx) return;
+    const members = storedMembers();
+    const stored = !members.length ? null : (selectedTx.groupView ? buildGroupView(members) : members[0]);
+    const dirty = partiesDirty || viewSig(selectedTx) !== viewSig(stored);
+    if (dirty && !window.confirm('저장하지 않은 수정이 있습니다.\n'
+      + '닫으면 이 창에서 고친 내용은 사라집니다(저장된 명세서는 그대로). 닫을까요?')) return;
+    setSelectedTx(null);
   };
 
   return (
@@ -858,8 +988,9 @@ ${question}`);
                   </option>
                   {companyOptions.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
-                <label className="history-filters__label">정렬</label>
+                <label className="history-filters__label" title="고르지 않으면(저장 순서) 저장한 순서대로 보입니다">정렬</label>
                 <select className="input-field" style={{ width: '6.5rem' }} value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
+                  <option value="">저장 순서</option>
                   <option value="date">작성일자</option>
                   <option value="name">상호명</option>
                   <option value="amount">금액</option>
@@ -898,54 +1029,16 @@ ${question}`);
                     </tr>
                   </thead>
                   <tbody>
-                    {displayRows.slice(0, VISIBLE_LIMIT).map((d) => {
-                      if (d.kind === 'group') {
-                        const first = rowById.get(d.members[0].id) || d.shown[0];
-                        const sum = d.shown.reduce((a, c) => ({ supply: a.supply + c.supply, tax: a.tax + c.tax, total: a.total + c.total }), { supply: 0, tax: 0, total: 0 });
-                        const open = !collapsedGroups.has(d.key);
-                        const viewId = `group:${d.key}`;
-                        const title = String(d.members[0].title || '').trim();
-                        return (
-                          <tr key={viewId} className={`history-group-row${selectedTx?.id === viewId ? ' is-selected' : ''}`}
-                            onClick={() => setSelectedTx(buildGroupView(d.members))}
-                            title="누르면 모든 장을 이어 붙인 명세서 전체가 열립니다">
-                            <td>{fmtDate(first.dateKey, first.tx.date)}</td>
-                            <td title={title || first.summary}>
-                              {/* 접기 단추는 내용 칸에 둔다 — 좁은 작성일자 칸에 넣으면 날짜가 '…'로 잘린다 */}
-                              <button className="btn history-group-toggle" title={open ? '장 목록 접기' : '장 목록 펼치기'}
-                                onClick={(e) => { e.stopPropagation(); toggleGroup(d.key); }}>
-                                {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                              </button>
-                              <span className="history-pages-badge">{d.members.length}장</span>
-                              {title ? <strong>{title}</strong> : first.summary}
-                            </td>
-                            <td>{first.name}</td>
-                            <td className="num">{won(sum.supply)}</td>
-                            <td className="num">{sum.tax ? won(sum.tax) : ''}</td>
-                            <td className="num">{won(sum.total)}</td>
-                            <td style={{ textAlign: 'center', padding: 0 }}>
-                              <button className="btn" title="이 명세서의 모든 장 삭제"
-                                style={{ padding: '2px', color: 'red', border: 'none', background: 'none' }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (!window.confirm(`${fmtDate(first.dateKey, first.tx.date)} ${first.name} 명세서 ${d.members.length}장을 모두 삭제할까요?`)) return;
-                                  deleteTransactions(d.members.map((m) => m.id));
-                                  if (selectedTx && (selectedTx.id === viewId || d.members.some((m) => m.id === selectedTx.id))) setSelectedTx(null);
-                                }}>
-                                <Trash2 size={13} />
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      }
-                      const { r } = d;
-                      const isPage = d.kind === 'page';
+                    {filtered.slice(0, VISIBLE_LIMIT).map((r) => {
                       const title = titleOf(r.tx);
+                      const no = pageNoOf(r.tx);
+                      const isOpen = selectedTx && (selectedTx.id === r.tx.id || selectedTx.groupView === groupKeyOf(r.tx));
                       return (
-                        <tr key={r.tx.id} onClick={() => setSelectedTx(r.tx)}
-                          className={[isPage ? 'history-page-row' : '', selectedTx?.id === r.tx.id ? 'is-selected' : ''].filter(Boolean).join(' ') || undefined}>
-                          <td>{isPage ? <span className="history-page-no">{d.members.indexOf(r.tx) + 1}/{d.members.length}장</span> : fmtDate(r.dateKey, r.tx.date)}</td>
+                        <tr key={r.tx.id} onClick={() => openTx(r.tx)} className={isOpen ? 'is-selected' : undefined}
+                          title={no && no.of > 1 ? `전체 ${no.of}장인 명세서 — 누르면 모든 장이 열리고 이 장으로 갑니다` : undefined}>
+                          <td>{fmtDate(r.dateKey, r.tx.date)}</td>
                           <td title={title ? `${title} — ${r.summary}` : r.summary}>
+                            {no && <span className="history-pages-badge">{no.text}</span>}
                             {title && <strong>{title}</strong>}
                             {title ? <span className="history-summary-sub">{r.summary}</span> : r.summary}
                           </td>
@@ -954,14 +1047,13 @@ ${question}`);
                           <td className="num">{r.tax ? won(r.tax) : ''}</td>
                           <td className="num">{won(r.total)}</td>
                           <td style={{ textAlign: 'center', padding: 0 }}>
-                            <button className="btn" title={isPage ? '이 장만 삭제' : '삭제'}
+                            <button className="btn" title={no && no.of > 1 ? '이 장만 삭제' : '삭제'}
                               style={{ padding: '2px', color: 'red', border: 'none', background: 'none' }}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                const what = isPage ? `의 ${d.members.indexOf(r.tx) + 1}장만` : '';
+                                const what = no && no.of > 1 ? `의 ${no.text}만` : '';
                                 if (!window.confirm(`${fmtDate(r.dateKey, r.tx.date)} ${r.name} 명세서${what} 삭제할까요?`)) return;
                                 deleteTransaction(r.tx.id);
-                                if (selectedTx && (selectedTx.id === r.tx.id || selectedTx.id === `group:${d.key}`)) setSelectedTx(null);
                               }}>
                               <Trash2 size={13} />
                             </button>
@@ -972,9 +1064,9 @@ ${question}`);
                   </tbody>
                 </table>
               </div>
-              {displayRows.length > VISIBLE_LIMIT && (
+              {filtered.length > VISIBLE_LIMIT && (
                 <p style={{ margin: '0.375rem 0 0', fontSize: '0.75rem', color: '#64748b' }}>
-                  {displayRows.length.toLocaleString()}줄 중 {VISIBLE_LIMIT}줄만 표시합니다. 연도·분기나 거래처로 좁혀주세요.
+                  {filtered.length.toLocaleString()}건 중 {VISIBLE_LIMIT}건만 표시합니다. 연도·분기나 거래처로 좁혀주세요.
                   (아래 합계는 조회된 {filtered.length.toLocaleString()}건 전체 기준)
                 </p>
               )}
@@ -982,44 +1074,46 @@ ${question}`);
           )}
         </CollapsibleCard>
 
-        <div className="card" style={{ overflowX: 'auto' }}>
-          <div className="card-title" style={{
-            display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-            gap: '0.75rem', flexWrap: 'wrap',
-          }}>
-            <span>
-              {selectedTx ? `${selectedTx.companyName} 내역 수정` : '상세보기'}
-              {selectedTx?.groupView && <span className="history-pages-badge" style={{ marginLeft: '0.5rem' }}>전체 {editTitles.length}장</span>}
-              {openedMembers.length > 1 && <span className="history-pages-badge" style={{ marginLeft: '0.5rem' }}>{openedPageNo}/{openedMembers.length}장</span>}
-            </span>
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <button className="btn" onClick={addItem} disabled={!selectedTx}
-                title={itemsFiltered ? '필터 조건에 맞는 값으로 채운 새 줄을 맨 아래에 추가합니다' : undefined}>
-                <Plus size={16} /> 줄 추가
-              </button>
-              <button className="btn" onClick={handleSave} disabled={!selectedTx}
-                title={itemsFiltered
-                  ? '지금 보이는(필터·정렬한) 줄만, 출력할 때와 같은 상태로 새 명세서로 저장합니다. 원래 명세서는 그대로 둡니다'
-                  : '이 명세서의 변경사항을 저장합니다'}>
-                <Save size={16} /> {itemsFiltered ? `현재 상태를 새 명세서로 저장 (${printItems.length}줄)` : '변경사항 저장'}
-              </button>
-              <button className="btn" onClick={handleSaveCopy} disabled={!selectedTx}
-                title="지금 고친 내용을 원래 명세서와 별개인 새 명세서로 저장합니다. 원래 명세서는 바뀌지 않습니다">
-                <Copy size={16} /> 복사해서 새로 저장
-              </button>
-              <button className="btn btn-primary" onClick={handlePrint} disabled={!selectedTx}
-                title="새 창에서 미리보기 (필터가 걸려 있으면 보이는 줄만 출력)">
-                <Printer size={16} /> 출력/PDF{itemsFiltered ? ` (${printItems.length}줄)` : ''}
-              </button>
-              <button className="btn" onClick={handleStatementExcel} disabled={!selectedTx}
-                title="이 명세서를 인쇄 양식 모양 그대로 엑셀 파일로 내려받습니다 (지금 출력되는 상태 그대로)">
-                <FileSpreadsheet size={16} /> 엑셀 양식
-              </button>
-            </div>
-          </div>
+        {/* 명세서를 누르면 창으로 열린다(목록 위에 뜸). 닫을 때 저장하지 않은 수정이 있으면 묻는다. */}
+        {selectedTx && (
+          <div className="tx-modal" onMouseDown={(e) => { if (e.target === e.currentTarget) closeTx(); }}>
+            <div className="tx-modal__panel" role="dialog" aria-modal="true">
+              <div className="tx-modal__head">
+                <span className="tx-modal__title">
+                  {selectedTx.companyName} 명세서
+                  {selectedTx.groupView && <span className="history-pages-badge">전체 {editTitles.length}장</span>}
+                  {openedMembers.length > 1 && <span className="history-pages-badge">{openedPageNo}/{openedMembers.length}장</span>}
+                </span>
+                <div className="tx-modal__actions">
+                  <button className="btn" onClick={addItem}
+                    title={itemsFiltered ? '필터 조건에 맞는 값으로 채운 새 줄을 맨 아래에 추가합니다' : undefined}>
+                    <Plus size={16} /> 줄 추가
+                  </button>
+                  <button className="btn" onClick={handleSave}
+                    title={itemsFiltered
+                      ? '지금 보이는(필터·정렬한) 줄만, 출력할 때와 같은 상태로 새 명세서로 저장합니다. 원래 명세서는 그대로 둡니다'
+                      : '모든 장을 저장합니다 (장 하나만 저장하려면 각 장 머리의 \'이 장 저장\')'}>
+                    <Save size={16} /> {itemsFiltered ? `전체를 새 명세서로 저장 (${printItems.length}줄)` : '전체 저장'}
+                  </button>
+                  <button className="btn" onClick={handleSaveCopy}
+                    title="모든 장을 원래 명세서와 별개인 새 명세서로 저장합니다(장 번호는 남기지 않음). 원래 명세서는 바뀌지 않습니다">
+                    <Copy size={16} /> 전체 따로 저장
+                  </button>
+                  <button className="btn btn-primary" onClick={handlePrint}
+                    title="새 창에서 미리보기 (필터가 걸려 있으면 보이는 줄만 출력)">
+                    <Printer size={16} /> 출력/PDF{itemsFiltered ? ` (${printItems.length}줄)` : ''}
+                  </button>
+                  <button className="btn" onClick={handleStatementExcel}
+                    title="이 명세서를 인쇄 양식 모양 그대로 엑셀 파일로 내려받습니다 (지금 출력되는 상태 그대로)">
+                    <FileSpreadsheet size={16} /> 엑셀 양식
+                  </button>
+                  <button className="btn tx-modal__close" onClick={closeTx} title="닫기">
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+              <div className="tx-modal__body" ref={modalBodyRef}>
 
-          {selectedTx ? (
-            <>
               <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: '0.5rem' }}>
                 <div className="input-group" style={{ width: '150px', marginBottom: 0 }}>
                   <label className="input-label">출력용 작성일자</label>
@@ -1027,6 +1121,7 @@ ${question}`);
                     className="input-field"
                     value={selectedTx.date}
                     onChange={e => setSelectedTx({ ...selectedTx, date: e.target.value })}
+                    title="모든 장의 작성일자. 장마다 다르게 하려면 각 장 머리 줄의 작성일자에 씁니다"
                   />
                 </div>
                 <PrintOptions value={txPrintOptions} onChange={setTxPrintOptions} label="이 명세서의 비고" />
@@ -1065,17 +1160,31 @@ ${question}`);
                 onFiltersChange={setItemFilters}
                 pageTitles={editTitles}
                 onPageTitlesChange={setEditTitles}
+                pageDates={editDates}
+                onPageDatesChange={setEditDates}
+                pageLabels={editLabels}
+                onPageLabelsChange={setEditLabels}
+                defaultDate={selectedTx.date}
                 firstPageNo={openedPageNo}
                 inheritTitle={openedPageNo > 1 ? String(openedMembers[0]?.title || '') : ''}
+                renderPageActions={(page, rows) => (
+                  <>
+                    <button className="btn" disabled={!rows.length} onClick={() => handleSavePage(page, rows)}
+                      title="이 장만 저장합니다(저장된 이 장에 덮어씀). 다른 장은 저장된 그대로입니다">
+                      <Save size={12} /> 이 장 저장
+                    </button>
+                    <button className="btn" disabled={!rows.length} onClick={() => handleSavePageApart(page, rows)}
+                      title="이 장만 장 번호 없이 한 장짜리 새 명세서로 저장합니다. 원래 명세서는 그대로입니다">
+                      <Copy size={12} /> 이 장 따로 저장
+                    </button>
+                  </>
+                )}
                 clipboardSource={`${selectedTx.companyName} ${selectedTx.date || ''} 명세서`}
               />
-            </>
-          ) : (
-            <div style={{ padding: '2rem', textAlign: 'center', color: 'gray' }}>
-              위 목록에서 내역을 선택해주세요.
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* 기존 프로그램 목록 화면 아래의 '매출' 줄처럼, 화면 아래에 붙어서 지금 조회된 목록 전체의
@@ -1100,6 +1209,8 @@ ${question}`);
             supplier={printSupplier}
             receiver={printReceiver}
             date={selectedTx.date}
+            pageDates={editDates}
+            pageLabels={editLabels}
             printOptions={txPrintOptions}
           />
         </div>

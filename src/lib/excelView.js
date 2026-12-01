@@ -50,8 +50,11 @@ export function buildExcelView(state) {
       date: dateFromKey(row.dateKey),
       dateText: row.dateKey ? '' : String(tx.date || ''),   // 날짜로 못 읽는 값은 글자 그대로
       title,
+      // 장에 직접 쓴 장 번호가 있으면 그 번호
       pageOf: (() => {
         const m = members.get(groupKeyOf(tx)) || [];
+        const label = String(tx.pageLabel || '').trim();
+        if (label) return m.length > 1 ? `${label}/${m.length}` : label;
         return m.length > 1 ? `${m.indexOf(tx) + 1}/${m.length}` : '';
       })(),
       summary: row.summary,

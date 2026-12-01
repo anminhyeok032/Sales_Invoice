@@ -60,6 +60,10 @@ function TransactionItemsTable({
   items, onItemChange, onItemsChange, onDeleteItem, dateColWidth = '46px',
   filters, onFiltersChange,
   pageTitles, onPageTitlesChange, firstPageNo = 1, inheritTitle = '',
+  // 장마다 쓴 작성일자·장 번호(제목처럼 장 머리 줄에서 고친다). defaultDate: 비워 둔 장이 따라갈 명세서 작성일자.
+  pageDates, onPageDatesChange, pageLabels, onPageLabelsChange, defaultDate = '',
+  // 장 머리 줄 오른쪽에 넣을 단추들(이 장 저장 / 이 장 따로 저장): (장 번호 1부터, 그 장의 보이는 줄들) => JSX
+  renderPageActions,
   clipboardSource = '',
 }) {
   // 펼침 상태는 인덱스가 아니라 mergeId로 잡는다. 순서변경/빼내기로 인덱스는 계속 바뀐다.
@@ -464,12 +468,12 @@ function TransactionItemsTable({
     ? renderedKeys.reduce((sum, k) => sum + colWidths[k], 0)
     : null;
 
-  // 칸 골라 합계 보기(엑셀처럼): Shift를 누른 채 칸을 끌거나 Shift+클릭으로 네모 범위를 고르면, 표 아래에 고른 칸들의
-  // 개수와 숫자 칸(수량·가공시간·단가·공급가액·세액)별 합계·평균이 뜬다. 값은 바꾸지 않고 보기만 한다.
-  // 칸은 줄 번호(보이는 줄 기준) × 칸 자리(renderedKeys의 순서)로 가리킨다. No·이동·작업 칸의 Shift는 원래대로(줄 고르기).
-  const [cellRange, setCellRange] = useState(null);   // { r1, c1, r2, c2 } — 시작 칸과 끝 칸
-  // 합계 막대는 고른 범위 바로 아래(범위의 왼쪽 끝에 맞춰)에 띄운다. 표를 감싼 칸(가로 스크롤) 기준 좌표.
-  const [sumBarPos, setSumBarPos] = useState(null);
+  // 칸 골라 합계 보기: Shift를 누른 채 칸을 누를 때마다 그 칸이 더해진다(다시 누르면 빠진다). Shift를 누른 채
+  // 끌면 끈 네모 범위가 더해진다. 고른 칸들의 개수와 숫자 칸(수량·가공시간·단가·공급가액·세액)별 합계·평균이
+  // 화면 아래쪽에 붙은 막대에 뜬다(표 위에 겹쳐 띄우면 아래 칸을 가려서 더 고를 수 없었다). 값은 바꾸지 않는다.
+  // 칸은 '줄 번호(보이는 줄 기준):칸 자리(renderedKeys의 순서)'로 가리킨다. No·이동·작업 칸의 Shift는 원래대로(줄 고르기).
+  // Shift 없이 칸을 누르거나 Esc를 누르면 고른 칸을 모두 지운다.
+  const [cellSel, setCellSel] = useState(() => new Set());
   const SUM_KEYS = { qty: '수량', processingTime: '가공시간', price: '단가', supply: '공급가액', tax: '세액' };
   const cellAt = (target) => {
     const td = target instanceof Element ? target.closest('td') : null;
@@ -479,22 +483,35 @@ function TransactionItemsTable({
     if (c < 2 || c >= renderedKeys.length - 1) return null;   // No, 이동, 작업 칸은 제외
     return { r: Number(tr.dataset.dropI), c };
   };
-  const rangeBounds = cellRange && {
-    rMin: Math.min(cellRange.r1, cellRange.r2), rMax: Math.max(cellRange.r1, cellRange.r2),
-    cMin: Math.min(cellRange.c1, cellRange.c2), cMax: Math.max(cellRange.c1, cellRange.c2),
+  const rectCells = (a, b) => {
+    const out = [];
+    for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r += 1) {
+      for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c += 1) out.push(`${r}:${c}`);
+    }
+    return out;
   };
   const handleCellPointerDown = (e) => {
     const hit = cellAt(e.target);
     if (!e.shiftKey || !hit) {
-      if (cellRange && !e.shiftKey) setCellRange(null);   // 그냥 누르면 고른 범위를 지운다
+      if (cellSel.size && !e.shiftKey) setCellSel(new Set());   // 그냥 누르면 고른 칸을 지운다
       return;
     }
     e.preventDefault();   // 입력칸에 커서가 가거나 글자가 선택되지 않게
-    const start = cellRange ? { r1: cellRange.r1, c1: cellRange.c1 } : { r1: hit.r, c1: hit.c };
-    setCellRange({ ...start, r2: hit.r, c2: hit.c });
+    const base = new Set(cellSel);
+    const key = `${hit.r}:${hit.c}`;
+    const wasOn = base.has(key);
+    // 누르기만 하면 그 칸을 더하거나 뺀다. 끌면 시작 칸부터 지금 칸까지 네모를 더한다.
+    const toggled = new Set(base);
+    if (wasOn) toggled.delete(key); else toggled.add(key);
+    setCellSel(toggled);
+    let dragged = false;
     const move = (ev) => {
       const over = cellAt(document.elementFromPoint(ev.clientX, ev.clientY));
-      if (over) setCellRange((prev) => (prev && (prev.r2 !== over.r || prev.c2 !== over.c) ? { ...prev, r2: over.r, c2: over.c } : prev));
+      if (!over || (!dragged && over.r === hit.r && over.c === hit.c)) return;
+      dragged = true;
+      const next = new Set(base);
+      rectCells(hit, over).forEach((k) => next.add(k));
+      setCellSel(next);
     };
     const up = () => {
       document.removeEventListener('pointermove', move);
@@ -508,42 +525,46 @@ function TransactionItemsTable({
     const table = tableRef.current;
     if (!table) return;
     table.querySelectorAll('td.cell-sel').forEach((td) => td.classList.remove('cell-sel'));
-    if (!rangeBounds) return;
-    let last = null;
+    if (!cellSel.size) return;
     table.querySelectorAll('tbody tr[data-drop-kind="row"]').forEach((tr) => {
       const r = Number(tr.dataset.dropI);
-      if (r < rangeBounds.rMin || r > rangeBounds.rMax) return;
-      for (let c = rangeBounds.cMin; c <= rangeBounds.cMax; c += 1) tr.children[c]?.classList.add('cell-sel');
-      last = tr;
+      for (let c = 2; c < renderedKeys.length - 1; c += 1) {
+        if (cellSel.has(`${r}:${c}`)) tr.children[c]?.classList.add('cell-sel');
+      }
     });
-    const box = table.parentElement;
-    const cell = last?.children[rangeBounds.cMin];
-    if (!box || !cell) return;
-    const b = box.getBoundingClientRect();
-    const rc = cell.getBoundingClientRect();
-    const top = Math.round(last.getBoundingClientRect().bottom - b.top + box.scrollTop + 4);
-    const left = Math.round(rc.left - b.left + box.scrollLeft);
-    if (!sumBarPos || sumBarPos.top !== top || sumBarPos.left !== left) setSumBarPos({ top, left });
   });
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') setCellRange(null); };
+    const onKey = (e) => { if (e.key === 'Escape') setCellSel(new Set()); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
-  // 줄 수가 바뀌어 범위가 표 밖으로 나가면 잘라서 센다.
+  // 줄 수가 바뀌어 표 밖으로 나간 칸은 세지 않는다.
   const rangeSummary = (() => {
-    if (!rangeBounds) return null;
-    const rows = visibleRows.slice(rangeBounds.rMin, rangeBounds.rMax + 1);
-    const keys = renderedKeys.slice(rangeBounds.cMin, rangeBounds.cMax + 1);
-    const perKey = keys.filter((k) => SUM_KEYS[k]).map((k) => {
+    if (!cellSel.size) return null;
+    const byKey = new Map();
+    const rowSet = new Set();
+    let cells = 0;
+    cellSel.forEach((id) => {
+      const [r, c] = id.split(':').map(Number);
+      const row = visibleRows[r];
+      const k = renderedKeys[c];
+      if (!row || !k) return;
+      cells += 1;
+      rowSet.add(r);
+      if (!SUM_KEYS[k]) return;
+      if (!byKey.has(k)) byKey.set(k, []);
+      byKey.get(k).push(row.item);
+    });
+    if (!cells) return null;
+    const perKey = renderedKeys.filter((k) => byKey.has(k)).map((k) => {
       // 빈 칸은 세지 않는다: 숫자 칸은 0이 빈 칸으로 보이고, 가공시간은 시간(H:MM)이 없는 칸.
-      const nums = rows.map(({ item }) => (k === 'processingTime' ? timeToMinutes(item[k]) : Number(item[k]) || null))
+      const nums = byKey.get(k).map((item) => (k === 'processingTime' ? timeToMinutes(item[k]) : Number(item[k]) || null))
         .filter((v) => v !== null && Number.isFinite(v));
       const sum = nums.reduce((a, b) => a + b, 0);
       const fmt = (v) => (k === 'processingTime' ? minutesToHM(v) : Number(v.toFixed(2)).toLocaleString());
       return { label: SUM_KEYS[k], count: nums.length, sum: fmt(sum), avg: nums.length ? fmt(sum / nums.length) : '' };
     });
-    return { cells: rows.length * keys.length, rows: rows.length, perKey };
+    return { cells, rows: rowSet.size, perKey };
   })();
 
   const menuColumn = menu && ITEM_COLUMNS.find((c) => c.key === menu.key);
@@ -563,24 +584,45 @@ function TransactionItemsTable({
     const own = titles[page - 1] || '';
     // 비워 둔 장이 따라갈 1장 제목. 묶음의 한 장만 열었으면(firstPageNo > 1) 그 묶음의 1장 제목(inheritTitle).
     const follow = !own && (page > 1 ? titles[0] : inheritTitle);
-    const setTitle = (value) => {
-      const next = [...titles];
+    const setAt = (list, onChange, value) => {
+      const next = [...(list || [])];
       while (next.length < page) next.push('');
       next[page - 1] = value;
-      onPageTitlesChange(next);
+      onChange(next);
     };
+    const ownDate = (pageDates || [])[page - 1] || '';
+    const ownLabel = (pageLabels || [])[page - 1] || '';
+    const defaultNo = String(firstPageNo + page - 1);
+    const pageRows = visibleRows.slice((page - 1) * PRINT_ROWS_PER_PAGE, page * PRINT_ROWS_PER_PAGE).map((r) => r.item);
     return (
-      <tr key={`page-title-${page}`} className="page-title-row">
-        <td colSpan={2 + 1} style={{ fontSize: '0.75rem', fontWeight: 600, color: '#1e3a8a', textAlign: 'right', padding: '0.2rem 0.3rem' }}>
-          {firstPageNo + page - 1}장 제목
-        </td>
-        <td colSpan={spanAll - 3} style={{ padding: '0.15rem 0.3rem' }}>
-          <input
-            className="input-field page-title-input"
-            value={own}
-            placeholder={follow ? `(1장 제목을 따라감: ${follow})` : '제목 — 저장된 내역 목록에서 이 이름으로 보입니다 (인쇄 안 됨)'}
-            onChange={(e) => setTitle(e.target.value)}
-          />
+      <tr key={`page-title-${page}`} className="page-title-row" data-page={page}>
+        <td colSpan={spanAll} style={{ padding: '0.2rem 0.3rem' }}>
+          <div className="page-head">
+            {onPageLabelsChange ? (
+              <label className="page-head__no" title="장 번호 — 비워 두면 순서대로. 저장하면 저장된 내역 목록에 이 번호로 보입니다">
+                <input className="input-field" value={ownLabel} placeholder={defaultNo}
+                  onChange={(e) => setAt(pageLabels, onPageLabelsChange, e.target.value)} />장
+              </label>
+            ) : <span className="page-head__no">{defaultNo}장</span>}
+            {onPageDatesChange && (
+              <label className="page-head__date" title="이 장의 작성일자 — 비워 두면 명세서 작성일자를 따라갑니다">
+                작성일자
+                <input className="input-field" value={ownDate}
+                  placeholder={defaultDate || '작성일자'}
+                  onChange={(e) => setAt(pageDates, onPageDatesChange, e.target.value)} />
+              </label>
+            )}
+            <label className="page-head__title">
+              제목
+              <input
+                className="input-field page-title-input"
+                value={own}
+                placeholder={follow ? `(1장 제목을 따라감: ${follow})` : '제목 — 저장된 내역 목록에서 이 이름으로 보입니다 (인쇄 안 됨)'}
+                onChange={(e) => setAt(titles, onPageTitlesChange, e.target.value)}
+              />
+            </label>
+            {renderPageActions && <span className="page-head__actions">{renderPageActions(page, pageRows)}</span>}
+          </div>
         </td>
       </tr>
     );
@@ -948,8 +990,7 @@ function TransactionItemsTable({
         </tbody>
       </table>
       {rangeSummary && (
-        <div className="cell-sum-bar" role="status"
-          style={sumBarPos ? { top: sumBarPos.top, left: sumBarPos.left } : { visibility: 'hidden' }}>
+        <div className="cell-sum-bar" role="status">
           <span><b>{rangeSummary.cells}칸</b> 선택 ({rangeSummary.rows}줄)</span>
           {rangeSummary.perKey.length === 0 && <span className="cell-sum-bar__muted">숫자 칸(수량·가공시간·단가·공급가액·세액)을 포함해 고르면 합계가 보입니다</span>}
           {rangeSummary.perKey.map((p) => (
@@ -958,9 +999,12 @@ function TransactionItemsTable({
               <span className="cell-sum-bar__muted"> · 평균 {p.avg || '-'} · 값 {p.count}개</span>
             </span>
           ))}
-          <button className="btn" onClick={() => setCellRange(null)} title="고른 칸 지우기 (Esc)"><X size={12} /></button>
+          <span className="cell-sum-bar__muted">Shift+클릭: 칸 더하기·빼기</span>
+          <button className="btn" onClick={() => setCellSel(new Set())} title="고른 칸 지우기 (Esc)"><X size={12} /></button>
         </div>
       )}
+      {/* 합계 막대가 화면 아래에 붙어 있는 동안 표 맨 아래 줄도 막대 위로 올려 볼 수 있게 빈 자리를 둔다 */}
+      {rangeSummary && <div style={{ height: '3.5rem' }} aria-hidden="true" />}
       <div className="item-totals">
         <div className="item-totals__cell">
           <span className="item-totals__label">계</span>

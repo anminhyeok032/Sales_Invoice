@@ -9,11 +9,14 @@ const groupKeyOfTx = (t) => String(t.groupId || t.id);
 const byPage = (a, b) => (a.page || 1) - (b.page || 1);
 
 // 같은 때·같은 묶음의 기록을 한 일로 묶는다. 최근 것이 앞.
-export function buildEvents(log) {
+// perPage: 장 단위로 보기 — 기록 한 줄(한 장)이 한 일이다. 그 일에는 pageId(그 장의 id)가 붙는다.
+export function buildEvents(log, { perPage = false } = {}) {
   const map = new Map();
   (log || []).forEach((e) => {
-    const k = `${e.at}|${groupKeyOfEntry(e)}`;
-    if (!map.has(k)) map.set(k, { key: k, at: e.at, groupKey: groupKeyOfEntry(e), entries: [] });
+    const k = perPage ? `p${e.seq}` : `${e.at}|${groupKeyOfEntry(e)}`;
+    if (!map.has(k)) {
+      map.set(k, { key: k, at: e.at, groupKey: groupKeyOfEntry(e), entries: [], ...(perPage ? { pageId: String(e.id) } : {}) });
+    }
     map.get(k).entries.push(e);
   });
   const events = [...map.values()].map((ev) => {
@@ -33,6 +36,8 @@ export function buildEvents(log) {
       date: first.date,
       title: entries.map((e) => e.title).find(Boolean) || '',
       pages: entries.length,
+      // 장 단위로 볼 때 보이는 장 번호: 그 장에 쓴 번호, 없으면 묶음 안 순서
+      pageNo: pageNoText(entries[0]),
       lines: entries.reduce((a, e) => a + (e.lines || 0), 0),   // 삭제는 지운 줄 수
       supply: action === 'delete' ? supplyBefore : supplyAfter,
       supplyBefore,
@@ -40,6 +45,13 @@ export function buildEvents(log) {
     };
   });
   return events.sort((a, b) => b.maxSeq - a.maxSeq);
+}
+
+// 기록 한 줄의 장 번호 글자('3장'): 그 장에 직접 쓴 번호(pageLabel), 없으면 page
+export function pageNoText(e) {
+  const tx = e.after || e.before || {};
+  const label = String(tx.pageLabel || '').trim();
+  return `${label || e.page || tx.page || 1}장`;
 }
 
 export const sumSupply = (items) => (items || []).reduce((a, i) => a + (Number(i.supply) || 0), 0);

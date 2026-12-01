@@ -62,7 +62,8 @@ const EMPTY_ROW = { date: '', name: '', spec: '', unit: '', qty: '', price: '', 
 
 // 인쇄되는 A4 한 장 = 공급받는자 보관용(파랑) + 공급자 보관용(빨강).
 // 양식(테두리·항목명)은 보관용 색, 입력된 내용은 모두 검정.
-const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, date, printOptions }, ref) => {
+// pageDates: 장마다 쓴 작성일자(비어 있으면 date), pageLabels: 장마다 쓴 장 번호(비어 있으면 '1 / 4'처럼)
+const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, date, printOptions, pageDates, pageLabels }, ref) => {
   const MAX_ROWS = PRINT_ROWS_PER_PAGE;
   const items = data || [];
   // 출력 설정: 저장된 명세서는 그 명세서에 고정된 설정(printOptions 속성), 새 명세서 작성은 지금 설정.
@@ -83,7 +84,7 @@ const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, d
 
 
   const formatCurrency = (val) => (val ? Number(val).toLocaleString() : '');
-  const printedDate = formatStatementDate(date);
+  const printedDate = (pageIndex) => formatStatementDate(String(pageDates?.[pageIndex] || '').trim() || date);
 
   // 세 표가 같은 열 격자(FORM_GRID)를 쓴다 — 표를 건너는 세로선이 한 줄로 맞는다. 칸은 원래 표의 몇 번째 칸부터
   // 몇 번째 칸까지인지로 적고, 격자에서 몇 열을 차지하는지(colSpan)는 FORM_GRID.span이 정한다.
@@ -115,7 +116,9 @@ const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, d
   });
 
   // No. 옆의 장 번호: 여러 장을 한 번에 찍으면 '1 / 4'처럼. 한 장뿐이면 비운다.
-  const pageLabel = (pageIndex) => (pages.length > 1 ? `${pageIndex + 1} / ${pages.length}` : '');
+  // 장 번호를 직접 써 둔 장은 그 번호를 찍는다.
+  const pageLabel = (pageIndex) => String(pageLabels?.[pageIndex] || '').trim()
+    || (pages.length > 1 ? `${pageIndex + 1} / ${pages.length}` : '');
 
   const renderHalf = (type, pageItems, pageIndex) => {
     const isReceiver = type === 'receiver';
@@ -141,7 +144,7 @@ const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, d
           <div className="statement-subline">
             <span className="statement-no">No. <span className="st-ink">{pageLabel(pageIndex)}</span></span>
             <span className="statement-subtitle">{title}</span>
-            <span className="statement-date">작성일자 <span className="st-ink">{printedDate}</span></span>
+            <span className="statement-date">작성일자 <span className="st-ink">{printedDate(pageIndex)}</span></span>
           </div>
         </div>
 

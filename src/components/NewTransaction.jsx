@@ -1,7 +1,7 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import useStore, { resolveSupplier } from '../store';
-import { Upload, Save, Printer, Plus } from 'lucide-react';
+import { Upload, Save, Printer, Plus, Copy } from 'lucide-react';
 import TransactionPrintTemplate from './TransactionPrintTemplate';
 import { openPrintPreview } from '../lib/printPreview';
 import { useItemFilters } from '../hooks/useItemFilters';
@@ -12,6 +12,7 @@ import { applyItemChange, minutesToHM } from '../lib/transactionItems';
 import { createItemForFilters } from '../lib/itemTableView';
 import { matchReceiver, receiverInfo } from '../lib/companyLookup';
 import { announceSave } from '../lib/saveFeedback';
+import { effectiveTitle, effectiveDate } from '../lib/statementPages';
 import ExcelStatusNote from './ExcelStatusNote';
 import TransactionItemsTable from './TransactionItemsTable';
 import CollapsibleCard from './CollapsibleCard';
@@ -142,6 +143,11 @@ function NewTransaction() {
   // 장마다 쓴 제목(저장된 내역 목록에서 찾을 때 보이는 이름). 이것도 거래처별로 든다.
   const pageTitles = overrides.pageTitles || [];
   const setPageTitles = (titles) => setOverrides({ ...overrides, pageTitles: titles });
+  // 장마다 쓴 작성일자(비우면 아래 '출력용 작성일자')와 장 번호(비우면 순서대로)
+  const pageDates = overrides.pageDates || [];
+  const setPageDates = (dates) => setOverrides({ ...overrides, pageDates: dates });
+  const pageLabels = overrides.pageLabels || [];
+  const setPageLabels = (labels) => setOverrides({ ...overrides, pageLabels: labels });
   const setReceiverPatch = (patch) =>
     setOverrides({ ...overrides, receiver: withPatch(overrides.receiver, receiverId, patch) });
   const setSupplierPatch = (patch) => setOverrides({
@@ -336,7 +342,7 @@ function NewTransaction() {
     // 방금 저장한 그대로(그 뒤 고친 것이 없음)면 그렇게 알려 주고 한 번 묻는다.
     const sig = JSON.stringify({
       company: selectedCompany, sheet: selectedSheet, year, date: currentDate, items: printItems, pageTitles,
-      supplierId: supplier.id, receiverId, receiverPatch, supplierPatch,
+      pageDates, pageLabels, supplierId: supplier.id, receiverId, receiverPatch, supplierPatch,
     });
     const justSaved = lastSavedRef.current === sig;
     if (justSaved && !window.confirm(`방금 저장된 내역입니다.
@@ -368,12 +374,47 @@ function NewTransaction() {
       // 어떤 필터 상태로 저장했는지(기록용).
       viewKey: filtersKey(itemFilters),
       pageTitles,
+      pageDates,
+      pageLabels,
     });
     lastSavedRef.current = sig;
     const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장으로 나눠 저장)` : '';
     announceSave('저장되었습니다', itemsFiltered
       ? `${selectedCompany} 명세서를 저장했습니다${pagesNote}. (필터 상태 그대로 ${printItems.length}줄, 숨긴 ${currentItems.length - printItems.length}줄은 제외)`
       : `${selectedCompany} 거래명세서를 새 명세서로 저장했습니다${pagesNote}. (이미 저장된 명세서는 그대로입니다)`);
+  };
+
+  // 장 하나만 새 명세서로 저장한다(전체 저장과 따로).
+  //   keepNo: '이 장 저장' — 몇 번째 장인지(장 번호)를 남긴다. 저장된 내역 목록에 'N장'으로 보인다.
+  //   '이 장 따로 저장'(keepNo 없음) — 장 번호 없이 한 장짜리 명세서로.
+  // 제목·작성일자는 그 장에 보이는 그대로(비워 둔 장은 1장 제목 / 출력용 작성일자).
+  const handleSavePage = (page, rows, keepNo) => {
+    if (!selectedCompany || !rows.length) return;
+    const no = String(pageLabels[page - 1] || '').trim() || String(page);
+    const title = effectiveTitle(pageTitles, page - 1);
+    const date = effectiveDate(pageDates, page - 1, currentDate);
+    const sig = JSON.stringify({
+      page: keepNo ? no : 'apart', company: selectedCompany, year, date, title, items: rows,
+      supplierId: supplier.id, receiverId, receiverPatch, supplierPatch,
+    });
+    if (lastSavedRef.current === sig && !window.confirm(`방금 저장된 내역입니다.
+저장한 뒤 수정된 내용이 없습니다.
+
+그래도 이 장을 새로 하나 더 저장할까요? (이미 저장된 명세서는 그대로 둡니다)`)) return;
+    saveStatement({
+      year, month: parseInt(selectedSheet), companyName: selectedCompany, date,
+      supplierId: supplier.id, receiverId,
+      receiverOverride: receiverPatch ? { [receiverId]: receiverPatch } : undefined,
+      supplierOverride: supplierPatch ? { [supplier.id]: supplierPatch } : undefined,
+      items: rows,
+      viewKey: filtersKey(itemFilters),
+      pageTitles: [title],
+      pageLabels: keepNo ? [no] : [],
+    });
+    lastSavedRef.current = sig;
+    announceSave('저장되었습니다', keepNo
+      ? `${selectedCompany} ${no}장(${rows.length}줄)을 새 명세서로 저장했습니다. 저장된 내역에 '${no}장'으로 보입니다.`
+      : `${selectedCompany} ${page}번째 장(${rows.length}줄)을 장 번호 없이 따로 저장했습니다.`);
   };
 
   const receiverBase = receiverInfo(receiverMatch.company, selectedCompany);
@@ -499,9 +540,9 @@ function NewTransaction() {
                 </button>
                 <button className="btn" onClick={handleSave}
                   title={itemsFiltered
-                    ? '지금 보이는(필터·정렬한) 줄만, 출력할 때와 같은 상태로 저장합니다'
-                    : '이 회사의 명세서를 저장합니다'}>
-                  <Save size={16} /> 현재 상태 저장{itemsFiltered ? ` (${printItems.length}줄)` : ''}
+                    ? '지금 보이는(필터·정렬한) 줄 전체를, 출력할 때와 같은 상태로 새 명세서로 저장합니다'
+                    : '모든 장을 하나의 새 명세서로 저장합니다 (장 하나만 저장하려면 각 장 머리의 "이 장 저장")'}>
+                  <Save size={16} /> 전체 저장{itemsFiltered ? ` (${printItems.length}줄)` : ''}
                 </button>
                 <button className="btn btn-primary" onClick={handlePrint}
                   title="새 창에서 미리보기 (필터가 걸려 있으면 보이는 줄만 출력)">
@@ -530,6 +571,23 @@ function NewTransaction() {
               onFiltersChange={setItemFilters}
               pageTitles={pageTitles}
               onPageTitlesChange={setPageTitles}
+              pageDates={pageDates}
+              onPageDatesChange={setPageDates}
+              pageLabels={pageLabels}
+              onPageLabelsChange={setPageLabels}
+              defaultDate={currentDate}
+              renderPageActions={(page, rows) => (
+                <>
+                  <button className="btn" disabled={!rows.length} onClick={() => handleSavePage(page, rows, true)}
+                    title="이 장만 새 명세서로 저장합니다. 몇 번째 장인지(장 번호)가 남습니다">
+                    <Save size={12} /> 이 장 저장
+                  </button>
+                  <button className="btn" disabled={!rows.length} onClick={() => handleSavePage(page, rows, false)}
+                    title="이 장만 장 번호 없이 한 장짜리 새 명세서로 저장합니다">
+                    <Copy size={12} /> 이 장 따로 저장
+                  </button>
+                </>
+              )}
               clipboardSource={`${selectedCompany} ${selectedSheet}월 가공일지`}
             />
           </div>
@@ -543,6 +601,8 @@ function NewTransaction() {
           supplier={printSupplier}
           receiver={receiver} 
           date={currentDate} 
+          pageDates={pageDates}
+          pageLabels={pageLabels}
         />
       </div>
     </div>

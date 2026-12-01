@@ -118,7 +118,7 @@ export async function loadTrash() {
   return req.result.sort((a, b) => String(a.deletedAt).localeCompare(String(b.deletedAt)));
 }
 
-// 휴지통에서 꺼낸(되살린) 것을 휴지통에서 뺀다. 변경 기록에는 되살린 일이 '추가'로 남는다.
+// 휴지통에서 꺼낸(되살린) 것, 또는 영구 삭제한 것을 휴지통에서 뺀다. 변경 기록에는 되살린 일이 '추가'로 남는다.
 export async function removeFromTrash(trashIds) {
   const db = await openDb();
   const tx = db.transaction(TRASH_STORE, 'readwrite');
@@ -126,20 +126,64 @@ export async function removeFromTrash(trashIds) {
   return done(tx);
 }
 
+// 휴지통에 두는 날수. 지운 지 이만큼 지난 항목은 저절로 영구 삭제된다(purgeExpiredTrash).
+export const TRASH_KEEP_DAYS = 90;
+const trashCutoff = (now = Date.now()) => new Date(now - TRASH_KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString();
+export const isTrashExpired = (e, now) => String(e?.deletedAt || '') < trashCutoff(now);
+
+// 지운 지 TRASH_KEEP_DAYS일이 지난 휴지통 항목을 영구 삭제한다. 지운 수를 돌려준다.
+export async function purgeExpiredTrash(now = Date.now()) {
+  const expired = (await loadTrash()).filter((e) => isTrashExpired(e, now));
+  if (expired.length) await removeFromTrash(expired.map((e) => e.trashId));
+  return expired.length;
+}
+
+// 변경 기록도 같은 보관 기간(TRASH_KEEP_DAYS일)이 지나면 저절로 지운다. 지운 수를 돌려준다.
+// 기록이 지워진 때 이전의 상태는 더 이상 다시 만들 수 없다(남은 가장 오래된 기록의 '바뀌기 전'이 그 앞 상태가 된다).
+export const isLogExpired = (e, now) => String(e?.at || '') < trashCutoff(now);
+export async function purgeExpiredLog(now = Date.now()) {
+  const db = await openDb();
+  const tx = db.transaction(LOG_STORE, 'readwrite');
+  let removed = 0;
+  // 전부 훑는다(백업에서 들인 기록은 seq가 새로 붙어서 seq 순서가 때 순서와 다를 수 있다).
+  tx.objectStore(LOG_STORE).openCursor().onsuccess = (event) => {
+    const cursor = event.target.result;
+    if (!cursor) return;
+    if (isLogExpired(cursor.value, now)) {
+      cursor.delete();
+      removed += 1;
+    }
+    cursor.continue();
+  };
+  await done(tx);
+  return removed;
+}
+
+// 휴지통 비우기(전부 영구 삭제). 지운 수를 돌려준다.
+export async function clearTrash() {
+  const db = await openDb();
+  const count = (await loadTrash()).length;
+  const tx = db.transaction(TRASH_STORE, 'readwrite');
+  tx.objectStore(TRASH_STORE).clear();
+  await done(tx);
+  return count;
+}
+
 // 백업 파일에서 되살릴 때: 없는 휴지통 항목·변경 기록만 더한다(이미 있는 것은 그대로).
+// 보관 기간(TRASH_KEEP_DAYS)이 지난 휴지통 항목·변경 기록은 다시 들이지 않는다.
 export async function mergeHistory(logEntries = [], trashEntries = []) {
   const db = await openDb();
   const existingLog = new Set((await loadChangeLog()).map((e) => `${e.at}|${e.id}|${e.action}`));
   const tx = db.transaction([LOG_STORE, TRASH_STORE], 'readwrite');
   const log = tx.objectStore(LOG_STORE);
   logEntries.forEach((e) => {
-    if (existingLog.has(`${e.at}|${e.id}|${e.action}`)) return;
+    if (existingLog.has(`${e.at}|${e.id}|${e.action}`) || isLogExpired(e)) return;
     const copy = { ...e };
     delete copy.seq;
     log.add(copy);
   });
   const trash = tx.objectStore(TRASH_STORE);
-  trashEntries.forEach((e) => { if (e && e.trashId) trash.put(e); });
+  trashEntries.forEach((e) => { if (e && e.trashId && !isTrashExpired(e)) trash.put(e); });
   return done(tx);
 }
 

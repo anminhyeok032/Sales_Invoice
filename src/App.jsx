@@ -6,6 +6,7 @@ import SaveToast from './components/SaveToast';
 import ArchiveView from './components/ArchiveView';
 import { FileSpreadsheet, History as HistoryIcon, Building2, ArchiveRestore } from 'lucide-react';
 import useStore, { initTransactionPersistence, isCompaniesDirty } from './store';
+import { purgeOldHistory } from './lib/changeHistory';
 import { initJsonBackup } from './lib/jsonBackup';
 import { initExcelBackup } from './lib/transactionExcelSync';
 
@@ -22,6 +23,8 @@ function App() {
     // 크롬은 자주 쓰는(즐겨찾기한) 사이트에만 조용히 허락한다 — 거절돼도 앱은 그대로 동작한다.
     navigator.storage?.persist?.().catch(() => {});
     initTransactionPersistence()
+      // 90일이 지난 휴지통 항목과 변경 기록은 앱을 열 때 저절로 지운다(lib/changeHistory.purgeOldHistory).
+      .then(() => purgeOldHistory().catch((err) => console.error('오래된 휴지통·변경 기록을 지우지 못했습니다:', err)))
       .then(() => Promise.all([initJsonBackup(), initExcelBackup()]))
       .catch((err) => {
         console.error('저장된 내역을 불러오지 못했습니다:', err);

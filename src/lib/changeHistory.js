@@ -6,9 +6,42 @@
 //   · 변경 기록의 '이전 내용': 언제나 사본(새 id, 새 묶음)으로 더한다.
 // 되살린 일 자체도 변경 기록에 '추가'로 남는다.
 import useStore from '../store';
-import { loadTrash, loadChangeLog, removeFromTrash } from './transactionDb';
+import {
+  loadTrash, loadChangeLog, removeFromTrash, clearTrash, purgeExpiredTrash, purgeExpiredLog, TRASH_KEEP_DAYS,
+} from './transactionDb';
 
-export { loadTrash, loadChangeLog };
+export { loadTrash, loadChangeLog, TRASH_KEEP_DAYS };
+
+const bumpHistory = () => useStore.setState((s) => ({ historySeq: (s.historySeq || 0) + 1 }));
+
+// 휴지통 항목을 영구 삭제한다(되살릴 수 없음). 변경 기록은 그대로 남는다.
+export async function deleteTrashForever(trashEntries) {
+  await removeFromTrash(trashEntries.map((e) => e.trashId));
+  bumpHistory();
+  return trashEntries.length;
+}
+
+// 휴지통 비우기
+export async function emptyTrash() {
+  const n = await clearTrash();
+  bumpHistory();
+  return n;
+}
+
+// TRASH_KEEP_DAYS(90)일이 지난 휴지통 항목과 변경 기록 자동 삭제(앱을 열 때·변경 기록·휴지통 화면을 볼 때).
+// 지운 게 있을 때만 화면을 새로 읽힌다.
+export async function purgeOldHistory() {
+  const [trash, log] = await Promise.all([purgeExpiredTrash(), purgeExpiredLog()]);
+  if (trash || log) bumpHistory();
+  return { trash, log };
+}
+
+// 휴지통 항목이 저절로 지워질 때까지 남은 날수(0이면 오늘 안에 지워짐)
+export function daysLeftInTrash(deletedAt, now = Date.now()) {
+  const t = Date.parse(deletedAt);
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, Math.ceil((t + TRASH_KEEP_DAYS * 86400000 - now) / 86400000));
+}
 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -35,11 +68,15 @@ export function restoreStateAsCopy(pages, at) {
   if (!pages.length) return null;
   const groupId = newId();
   const mark = `(복구 ${formatAt(at)})`;
+  // 사본은 '따로 저장'과 같다: 장 번호(pageLabel)는 남기지 않고, 장 순서는 사본 안에서 새로 매긴다.
+  const now = Date.now();
   const copies = pages.map((tx, i) => ({
     ...tx,
     id: i === 0 ? groupId : newId(),
     groupId,
     page: i + 1,
+    pageLabel: '',
+    createdAt: now,
     title: i === 0 ? `${tx.title || ''} ${mark}`.trim() : tx.title,
     restoredCopyOf: String(tx.id),
   }));
@@ -58,6 +95,15 @@ export function revertGroupTo(groupKey, pages) {
     ],
   }));
   return pages.length;
+}
+
+// 장 하나만 어느 때의 상태로 되돌린다. 그 장(같은 id)이 지금 있으면 그것만 바꾸고, 없으면(지워졌으면) 원래 묶음·
+// 장 순서 그대로 다시 넣는다. 같은 묶음의 다른 장은 건드리지 않는다. 지금 내용은 변경 기록에 남는다.
+export function revertPageTo(tx) {
+  useStore.setState((s) => ({
+    transactions: [...s.transactions.filter((t) => String(t.id) !== String(tx.id)), tx],
+  }));
+  return 1;
 }
 
 export const ACTION_LABEL = { add: '추가', change: '변경', delete: '삭제' };

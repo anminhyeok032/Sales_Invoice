@@ -338,7 +338,9 @@ export function buildStatementWorkbook({ tx, items, supplier, receiver, printOpt
   const pages = [];
   for (let i = 0; i < enhanced.length; i += PRINT_ROWS_PER_PAGE) pages.push(enhanced.slice(i, i + PRINT_ROWS_PER_PAGE));
   if (!pages.length) pages.push([]);
-  const printedDate = formatStatementDate(tx.date);
+  // 장마다 쓴 작성일자·장 번호(인쇄 양식과 같다): tx.pageDates / tx.pageLabels (묶음 보기), 없으면 그 기록 하나의 값
+  const dateOf = (i) => formatStatementDate(String(tx.pageDates?.[i] || '').trim() || tx.date);
+  const labelOf = (i) => String(tx.pageLabels?.[i] ?? (i === 0 ? tx.pageLabel || '' : '')).trim();
   const money = (v) => (Number(v) ? Number(v) : null);
   const stampSpots = [];
 
@@ -352,13 +354,14 @@ export function buildStatementWorkbook({ tx, items, supplier, receiver, printOpt
     const s = newRow(5.5);
     const third = Math.floor(nCols / 3);
     // No. 옆의 장 번호: 여러 장이면 '1 / 4', 한 장뿐이면 없음 — 인쇄 양식과 같다.
-    const noText = pages.length > 1 ? `No. ${pageIndex + 1} / ${pages.length}` : 'No.';
+    const noText = labelOf(pageIndex) ? `No. ${labelOf(pageIndex)}`
+      : pages.length > 1 ? `No. ${pageIndex + 1} / ${pages.length}` : 'No.';
     put(s, [1, Math.max(1, Math.floor(nCols * 0.18))], noText, { color: form, size: 11, bold: true, border: { bottom: thin(form) } });
     put(s, [third + 1, nCols - third], type === 'receiver' ? '(공급받는자 보관용)' : '(공급자 보관용)', { color: form, size: 8, align: 'center' });
     const dateCell = put(s, [Math.ceil(nCols * 0.7), nCols], null, { align: 'right', fill: 'FFECEEF3' });
     dateCell.value = { richText: [
       { text: '작성일자 ', font: { name: FONT, size: 9, color: { argb: form } } },
-      { text: printedDate, font: { name: FONT, size: 9, color: { argb: BLACK } } },
+      { text: dateOf(pageIndex), font: { name: FONT, size: 9, color: { argb: BLACK } } },
     ] };
 
     // 공급자 / 공급받는자 (4줄)
