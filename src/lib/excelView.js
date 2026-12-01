@@ -54,7 +54,8 @@ export function buildExcelView(state) {
       pageOf: (() => {
         const m = members.get(groupKeyOf(tx)) || [];
         const label = String(tx.pageLabel || '').trim();
-        if (label) return m.length > 1 ? `${label}/${m.length}` : label;
+        const total = Number(tx.pageCount) || (m.length > 1 ? m.length : 0);
+        if (label) return total > 1 ? `${label}/${total}` : label;
         return m.length > 1 ? `${m.indexOf(tx) + 1}/${m.length}` : '';
       })(),
       summary: row.summary,

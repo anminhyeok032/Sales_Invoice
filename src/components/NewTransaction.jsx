@@ -350,9 +350,12 @@ function NewTransaction() {
 
 그래도 ${selectedCompany} 명세서를 새로 하나 더 저장할까요? (이미 저장된 명세서는 그대로 둡니다)`)) return;
     const all = useStore.getState().transactions;
+    // 장마다 따로 저장되므로(예전 것은 묶음일 수 있음) 첫 장(12줄)이 같은 명세서가 있는지도 본다.
+    const firstPage = JSON.stringify(printItems.slice(0, 12));
     const duplicate = !justSaved && all.some((t) => t.companyName === selectedCompany && (t.page || 1) === 1
-      && JSON.stringify(all.filter((m) => (m.groupId || m.id) === (t.groupId || t.id))
-        .sort((a, b) => (a.page || 1) - (b.page || 1)).flatMap((m) => m.items || [])) === sameItems);
+      && (JSON.stringify(all.filter((m) => (m.groupId || m.id) === (t.groupId || t.id))
+        .sort((a, b) => (a.page || 1) - (b.page || 1)).flatMap((m) => m.items || [])) === sameItems
+        || JSON.stringify(t.items || []) === firstPage));
     if (duplicate && !window.confirm(`${selectedCompany}에 줄까지 똑같은 명세서가 이미 저장되어 있습니다.\n그래도 새 명세서로 하나 더 저장할까요? (기존 명세서는 그대로 둡니다)`)) return;
     const { savedIds } = saveStatement({
       year: year,
@@ -378,7 +381,7 @@ function NewTransaction() {
       pageLabels,
     });
     lastSavedRef.current = sig;
-    const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장으로 나눠 저장)` : '';
+    const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장 — 장마다 따로 된 명세서로)` : '';
     announceSave('저장되었습니다', itemsFiltered
       ? `${selectedCompany} 명세서를 저장했습니다${pagesNote}. (필터 상태 그대로 ${printItems.length}줄, 숨긴 ${currentItems.length - printItems.length}줄은 제외)`
       : `${selectedCompany} 거래명세서를 새 명세서로 저장했습니다${pagesNote}. (이미 저장된 명세서는 그대로입니다)`);
@@ -410,6 +413,8 @@ function NewTransaction() {
       viewKey: filtersKey(itemFilters),
       pageTitles: [title],
       pageLabels: keepNo ? [no] : [],
+      // 몇 장 중 몇 번째인지 남긴다(지금 화면의 전체 장 수)
+      pageTotal: keepNo ? Math.ceil(printItems.length / 12) : 0,
     });
     lastSavedRef.current = sig;
     announceSave('저장되었습니다', keepNo
@@ -541,7 +546,7 @@ function NewTransaction() {
                 <button className="btn" onClick={handleSave}
                   title={itemsFiltered
                     ? '지금 보이는(필터·정렬한) 줄 전체를, 출력할 때와 같은 상태로 새 명세서로 저장합니다'
-                    : '모든 장을 하나의 새 명세서로 저장합니다 (장 하나만 저장하려면 각 장 머리의 "이 장 저장")'}>
+                    : '모든 장을 저장합니다. 장마다 따로 된 명세서(장 번호 1, 2, 3…)가 됩니다 (장 하나만 저장하려면 각 장 머리의 "이 장 저장")'}>
                   <Save size={16} /> 전체 저장{itemsFiltered ? ` (${printItems.length}줄)` : ''}
                 </button>
                 <button className="btn btn-primary" onClick={handlePrint}

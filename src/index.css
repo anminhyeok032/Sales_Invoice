@@ -1114,3 +1114,5 @@ body.is-col-resizing, body.is-col-resizing * { cursor: col-resize !important; us
 .btn-danger-outline { color: #b91c1c; border-color: #fca5a5; }
 .btn-danger-outline:hover:not(:disabled) { background: #fef2f2; }
 .btn-danger-outline:disabled { color: #94a3b8; border-color: var(--border-color); }
+.history-filters__sort { display: inline-flex; align-items: center; gap: 0.3rem; }
+.history-filters__dir { padding: 0.2rem 0.45rem; font-size: 0.75rem; white-space: nowrap; }

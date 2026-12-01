@@ -51,7 +51,9 @@ export function buildEvents(log, { perPage = false } = {}) {
 export function pageNoText(e) {
   const tx = e.after || e.before || {};
   const label = String(tx.pageLabel || '').trim();
-  return `${label || e.page || tx.page || 1}장`;
+  const total = Number(tx.pageCount) || 0;
+  const no = label || e.page || tx.page || 1;
+  return total > 1 ? `${no}/${total}장` : `${no}장`;
 }
 
 export const sumSupply = (items) => (items || []).reduce((a, i) => a + (Number(i.supply) || 0), 0);

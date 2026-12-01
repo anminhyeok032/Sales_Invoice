@@ -340,7 +340,11 @@ export function buildStatementWorkbook({ tx, items, supplier, receiver, printOpt
   if (!pages.length) pages.push([]);
   // 장마다 쓴 작성일자·장 번호(인쇄 양식과 같다): tx.pageDates / tx.pageLabels (묶음 보기), 없으면 그 기록 하나의 값
   const dateOf = (i) => formatStatementDate(String(tx.pageDates?.[i] || '').trim() || tx.date);
-  const labelOf = (i) => String(tx.pageLabels?.[i] ?? (i === 0 ? tx.pageLabel || '' : '')).trim();
+  const labelOf = (i) => {
+    const no = String(tx.pageLabels?.[i] ?? (i === 0 ? tx.pageLabel || '' : '')).trim();
+    // 장마다 따로 저장된 장: 저장할 때의 전체 장 수와 함께('2 / 3')
+    return no && i === 0 && Number(tx.pageCount) > 1 && pages.length === 1 ? `${no} / ${tx.pageCount}` : no;
+  };
   const money = (v) => (Number(v) ? Number(v) : null);
   const stampSpots = [];
 
