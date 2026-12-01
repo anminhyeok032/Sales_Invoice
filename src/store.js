@@ -5,6 +5,7 @@ import { planStatementSave } from './lib/statementPages';
 import { newCompanyId, repairCompanyLinks } from './lib/companyIds';
 import { makeSnapshot } from './lib/statementView';
 import { mergeLegacyTransactions } from './lib/legacyImport';
+import { showSaved } from './lib/saveToast';
 
 export const EMPTY_SUPPLIER = {
   regNo: '', name: '', president: '', address: '', businessType: '', businessItem: '', stamp: '',
@@ -288,6 +289,18 @@ const useStore = create(
 let persistedById = new Map();   // id -> 마지막으로 저장소와 맞춘 명세서 객체
 let lastSeenList = null;         // 마지막으로 처리한 상태의 목록(같으면 건너뜀)
 let writeChain = Promise.resolve();
+let lastWrite = Promise.resolve();
+let failedWrites = false;          // 쓰지 못하고 남은 것이 있는지
+let writeRetryTimer = null;
+const WRITE_RETRY_MS = 30000;
+// 못 쓴 것이 있으면 30초 뒤 다시 쓴다(그 전에 다른 저장이 있으면 그때 같이 쓰인다).
+function scheduleWriteRetry() {
+  if (writeRetryTimer) return;
+  writeRetryTimer = setTimeout(() => {
+    writeRetryTimer = null;
+    if (failedWrites) persistChanges(useStore.getState().transactions);
+  }, WRITE_RETRY_MS);
+}   // 마지막으로 시작한 쓰기(실패하면 reject) — 저장 완료 표시가 기다린다
 let writeErrorShown = false;
 let initPromise = null;
 const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('거래명세서-저장내역') : null;
@@ -333,16 +346,42 @@ function persistChanges(list) {
     trashEntries.push({ trashId: `${k}@${at}`, deletedAt: at, tx: before });
   });
 
+  const prevPersisted = persistedById;
+  // 이 쓰기를 정할 때 이미 '못 쓴 것'이 있었으면, 그것(되돌려 둔 것)까지 이번 쓰기에 들어 있다.
+  const includesRetry = failedWrites;
   persistedById = new Map(list.map((t) => [keyOf(t), t]));
   // 순서대로 쓴다(앞의 쓰기가 끝난 뒤 다음 쓰기). 한 번 실패해도 다음 쓰기는 계속한다.
-  writeChain = writeChain
+  const write = writeChain
     .then(() => writeTransactionChanges(puts, deleteIds, logEntries, trashEntries))
     .then(() => {
       channel?.postMessage({ changed: puts.map(keyOf), deleted: deleteIds, history: true });
       if (logEntries.length || trashEntries.length) bumpHistory();
+    });
+  lastWrite = write;
+  writeChain = write
+    .then(() => {
+      if (includesRetry && failedWrites) {
+        // 앞에서 못 쓴 것까지 이번에 다 쓰였다.
+        failedWrites = false;
+        writeErrorShown = false;
+        showSaved('밀린 저장을 마쳤습니다', '앞에서 브라우저 저장소에 쓰지 못했던 내용을 다시 써서 저장했습니다.');
+      }
     })
     .catch((err) => {
       console.error('저장된 내역을 IndexedDB에 쓰지 못했습니다:', err);
+      // 못 쓴 것은 '아직 안 쓴 것'으로 되돌린다 — 다음 쓰기(다음 저장, 또는 아래의 자동 재시도) 때 다시 쓴다.
+      // 그 사이 같은 명세서가 또 바뀌어 새로 쓰기로 했으면(persistedById가 이미 더 새 것) 그대로 둔다.
+      puts.forEach((t) => {
+        const k = keyOf(t);
+        if (persistedById.get(k) !== t) return;
+        if (prevPersisted.has(k)) persistedById.set(k, prevPersisted.get(k));
+        else persistedById.delete(k);
+      });
+      deleteIds.forEach((k) => {
+        if (!persistedById.has(k) && prevPersisted.has(k)) persistedById.set(k, prevPersisted.get(k));
+      });
+      failedWrites = true;
+      scheduleWriteRetry();
       if (!writeErrorShown) {
         writeErrorShown = true;
         window.alert('저장된 내역을 브라우저 저장소에 쓰지 못했습니다. 창을 닫기 전에 JSON 백업을 내려받아 두세요.\n(' + err.message + ')');
@@ -350,8 +389,10 @@ function persistChanges(list) {
     });
 }
 
-// 다른 창이 저장한 것을 이 창의 목록에 반영한다. 반영 결과를 "저장소와 같은 상태"로 기록해 두어
-// 이 창이 그것을 다시 쓰지 않게 한다.
+// 지금까지 바뀐 내역이 브라우저 저장소(IndexedDB)에 실제로 다 쓰였을 때 끝나는 Promise. 쓰지 못했으면 reject.
+// (저장 버튼 → 내역이 바뀌는 순간 위의 구독이 곧바로 쓰기를 시작하므로, 저장 직후 부르면 그 쓰기를 기다린다.)
+export const flushTransactions = () => lastWrite;
+
 // 변경 기록·휴지통이 늘었음을 화면(휴지통·변경 기록 보기, 백업 파일 자동 저장)에 알린다.
 function bumpHistory() {
   useStore.setState((s) => ({ historySeq: (s.historySeq || 0) + 1 }));

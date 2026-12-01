@@ -929,7 +929,12 @@ function TransactionItemsTable({
                     >
                       <Plus size={13} />
                     </button>
-                    <button className="btn" title="삭제" style={{ padding: '1px', color: 'red', border: 'none', background: 'none' }} onClick={() => { clearSelection(); onDeleteItem(index); }}>
+                    <button className="btn" title="삭제" style={{ padding: '1px', color: 'red', border: 'none', background: 'none' }} onClick={() => {
+                        // 지우기 전에 한 번 묻는다(실수로 눌러 줄이 사라지지 않게)
+                        const label = `${vi + 1}번 줄${String(item.name || '').trim() ? ` (${String(item.name).trim()})` : ''}`;
+                        if (!window.confirm(`${label}을 삭제할까요?`)) return;
+                        clearSelection(); onDeleteItem(index);
+                      }}>
                       <Trash2 size={13} />
                     </button>
                   </td>

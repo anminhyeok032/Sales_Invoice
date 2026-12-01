@@ -52,6 +52,7 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
   let started = false;
   let writing = null;   // 쓰는 중이면 그 Promise
   let again = false;    // 쓰는 동안 또 바뀌었으면 끝난 뒤 한 번 더
+  let againDone = null; // 그 '한 번 더'가 끝나면 풀리는 약속(기다리는 쪽이 있으면)
 
   let forceOnce = false;
   let retryTimer = null;
@@ -59,7 +60,16 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
     if (!handle) return;
     // 저장소에서 내역을 다 읽기 전이면 쓰지 않는다 — 빈 목록으로 파일을 덮어쓰면 안 된다.
     if (!useStore.getState().transactionsLoaded) return;
-    if (writing) { again = true; return; }
+    if (writing) {
+      // 쓰는 중이면 끝난 뒤 한 번 더 쓴다. 기다리는 쪽(저장 완료 표시)은 그 '한 번 더'가 끝날 때까지 기다린다.
+      again = true;
+      if (!againDone) {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        againDone = { promise, resolve };
+      }
+      return againDone.promise;
+    }
     clearTimeout(retryTimer);
     writing = withFileLock(handleKey, async () => {
       let writable = null;
@@ -113,7 +123,13 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
     });
     await writing;
     writing = null;
-    if (again) { again = false; await write(); }
+    if (again) {
+      again = false;
+      const waiting = againDone;
+      againDone = null;
+      await write();
+      waiting?.resolve();
+    }
   }
 
   // 허락이 꺼져 있으면 다음 클릭 때 한 번 다시 묻는다. 그 클릭이 '다시 켜기' 단추면(data-file-reconnect)
@@ -239,6 +255,8 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
     },
 
     // 지금 바로 쓰기(연결돼 있을 때만). force: 줄어듦 보호를 이번 한 번 넘긴다('그래도 덮어쓰기').
-    writeNow: ({ force = false } = {}) => { if (force) forceOnce = true; return write(); },
+    // 모아 쓰기(delayMs)를 기다리지 않고 바로 쓴다. 쓰기가 끝나면(성공·실패 모두) 풀린다 — 결과는 getStatus()로.
+    writeNow: ({ force = false } = {}) => { if (force) forceOnce = true; clearTimeout(timer); return write(); },
+    getStatus: () => status,
   };
 }

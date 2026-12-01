@@ -970,3 +970,111 @@ body.is-col-resizing, body.is-col-resizing * { cursor: col-resize !important; us
 }
 .cell-sum-bar__muted { color: #bfdbfe; }
 .cell-sum-bar .btn { margin-left: auto; padding: 0 0.35rem; background: transparent; border-color: #93c5fd; color: #fff; }
+
+/* 저장 완료 표시: 화면 가운데에 체크 표시가 그려지고 잠시 뒤 사라진다(SaveToast.jsx) */
+.save-toast {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 10000;
+}
+.save-toast__card {
+  pointer-events: auto;
+  cursor: default;
+  min-width: 220px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 1.6rem 2rem 1.4rem;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.25), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  text-align: center;
+  animation: save-toast-in 0.22s ease-out;
+}
+.save-toast__card--error { box-shadow: 0 18px 50px rgba(127, 29, 29, 0.3), 0 0 0 2px #fca5a5; }
+.save-toast__icon--error .save-toast__circle, .save-toast__icon--error .save-toast__check { stroke: #dc2626; }
+.save-toast__spinner {
+  width: 64px; height: 64px; margin: 0.35rem auto 0.9rem; border-radius: 50%;
+  border: 4px solid #dbeafe; border-top-color: #2563eb; animation: spin 0.8s linear infinite;
+}
+.save-toast__mini-spinner {
+  display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; vertical-align: -0.1em;
+  border: 2px solid #cbd5e1; border-top-color: #2563eb; animation: spin 0.8s linear infinite;
+}
+.save-toast__excel {
+  margin-top: 0.75rem; padding: 0.45rem 0.65rem; border-radius: 8px; font-size: 0.8rem; line-height: 1.45;
+  text-align: left; word-break: keep-all;
+}
+.save-toast__excel--pending { background: #f1f5f9; color: #475569; }
+.save-toast__excel--ok { background: #dcfce7; color: #166534; }
+.save-toast__excel--warn { background: #fef3c7; color: #92400e; }
+.save-toast__icon { width: 76px; height: 76px; display: block; margin: 0 auto 0.7rem; }
+.save-toast__circle {
+  stroke: #16a34a;
+  stroke-width: 3;
+  stroke-dasharray: 151;
+  stroke-dashoffset: 151;
+  animation: save-toast-draw 0.45s ease-out 0.05s forwards;
+}
+.save-toast__check {
+  stroke: #16a34a;
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  animation: save-toast-draw 0.3s ease-out 0.45s forwards;
+}
+.save-toast__message { font-size: 1.25rem; font-weight: 700; color: #0f172a; }
+.save-toast__detail { margin-top: 0.45rem; font-size: 0.85rem; color: #475569; line-height: 1.45; word-break: keep-all; }
+@keyframes save-toast-draw { to { stroke-dashoffset: 0; } }
+@keyframes save-toast-in { from { opacity: 0; transform: scale(0.85); } to { opacity: 1; transform: scale(1); } }
+
+/* 변경 기록 · 휴지통 화면 (ArchiveView.jsx) */
+.archive-tabs { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.archive-count { font-size: 0.75rem; opacity: 0.75; margin-left: 0.15rem; }
+.archive-hint { font-size: 0.8125rem; color: #64748b; margin-left: 0.25rem; }
+.archive-filters { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.archive-filters .input-field { margin: 0; padding: 0.3rem 0.5rem; width: auto; }
+.archive-search { display: flex; align-items: center; gap: 0.3rem; color: #64748b; }
+.archive-search .input-field { width: 16rem; max-width: 60vw; }
+.archive-period { display: flex; align-items: center; gap: 0.3rem; font-size: 0.8125rem; color: #475569; }
+.archive-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 1rem; align-items: start; }
+@media (max-width: 1100px) { .archive-layout { grid-template-columns: minmax(0, 1fr); } }
+.archive-list { max-height: calc(100vh - 220px); overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+.archive-list .archive-table { margin: 0; }
+.archive-table tbody tr { cursor: pointer; }
+.archive-table td { font-size: 0.8125rem; }
+.archive-was { color: #94a3b8; font-size: 0.75rem; }
+.archive-more { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.6rem; font-size: 0.8rem; color: #64748b; }
+.archive-detail { position: sticky; top: 0.5rem; max-height: calc(100vh - 1rem); overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.75rem; background: #fff; }
+.archive-empty { color: #64748b; font-size: 0.875rem; padding: 0.75rem; margin: 0; }
+.archive-event__head { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; font-size: 0.95rem; }
+.archive-event__head .log-action { padding: 0.1rem 0.45rem; border-radius: 4px; }
+.archive-title { font-weight: 600; color: #1e40af; }
+.archive-sub { font-size: 0.78rem; color: #64748b; margin: 0.35rem 0; }
+.archive-modes { display: flex; gap: 0.35rem; flex-wrap: wrap; margin: 0.6rem 0; }
+.archive-modes .btn { padding: 0.25rem 0.6rem; font-size: 0.8rem; }
+.archive-page { margin: 0.6rem 0 0.9rem; }
+.archive-page__head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.85rem; margin-bottom: 0.3rem; }
+.archive-changed { font-size: 0.7rem; color: #b45309; background: #fef3c7; border-radius: 4px; padding: 0 0.35rem; }
+.archive-items { font-size: 0.78rem; margin: 0; }
+.archive-items th, .archive-items td { padding: 0.25rem 0.4rem; }
+.archive-items td { white-space: pre; }
+.archive-total td { font-weight: 700; background: #f8fafc; }
+.archive-row--added, .archive-row--added td { background: #dcfce7; color: #166534; }
+.archive-row--removed, .archive-row--removed td { background: #fee2e2; color: #991b1b; text-decoration: line-through; }
+.archive-legend { display: inline-block; padding: 0 0.4rem; margin-right: 0.4rem; border-radius: 4px; text-decoration: none !important; }
+.archive-fields { margin: 0.25rem 0 0.4rem; padding-left: 1.1rem; font-size: 0.8rem; }
+.archive-restore { margin: 0.75rem 0; padding: 0.6rem 0.75rem; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 8px; }
+.archive-restore__title { display: flex; align-items: center; gap: 0.3rem; font-weight: 700; font-size: 0.85rem; margin-bottom: 0.35rem; }
+.archive-restore__which { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.8rem; margin-bottom: 0.45rem; }
+.archive-restore__buttons { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.archive-restore__buttons .btn { padding: 0.3rem 0.7rem; font-size: 0.8rem; }
+.archive-section-title { font-weight: 700; font-size: 0.85rem; margin: 0.9rem 0 0.35rem; padding-top: 0.5rem; border-top: 1px solid #e2e8f0; }
+.archive-nested { margin-top: 0.6rem; padding: 0.6rem; border: 1px dashed #94a3b8; border-radius: 8px; background: #f8fafc; }
+.excel-note { margin: 0 0 0.6rem; padding: 0.35rem 0.6rem; border-radius: 6px; font-size: 0.8rem; line-height: 1.45; }
+.excel-note--ok { background: #f0fdf4; color: #166534; }
+.excel-note--warn { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }

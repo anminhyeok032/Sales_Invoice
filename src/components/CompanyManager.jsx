@@ -243,6 +243,9 @@ function CompanyManager() {
   };
 
   const handleDeleteCompany = (id) => {
+    const comp = companies.find((c) => c.id === id);
+    if (!window.confirm(`거래처 '${comp?.name || '(이름 없음)'}'을(를) 삭제할까요?
+이미 저장된 명세서는 발행할 때 고정된 정보로 그대로 찍힙니다.`)) return;
     deleteCompany(id);
   };
 

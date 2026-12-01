@@ -29,14 +29,35 @@ export async function restoreTrashEntries(trashEntries) {
   return back.length;
 }
 
-// 변경 기록에 남은 '바뀌기 전 내용'을 사본으로 더한다.
-export function restoreLogVersion(entry) {
-  const tx = entry.before;
-  if (!tx) return 0;
-  const id = newId();
-  const copy = { ...tx, id, groupId: id, page: 1, title: `${tx.title || ''} (이전 내용 ${entry.at.slice(0, 10)})`.trim(), restoredCopyOf: String(tx.id) };
-  useStore.setState((s) => ({ transactions: [...s.transactions, copy] }));
-  return 1;
+// 어느 때의 명세서 상태(장들)를 새 명세서(사본)로 더한다. 지금 명세서는 그대로다.
+// 첫 장 제목 끝에 '(복구 YY/MM/DD HH:MM)'을 붙여 목록에서 찾기 쉽게 한다.
+export function restoreStateAsCopy(pages, at) {
+  if (!pages.length) return null;
+  const groupId = newId();
+  const mark = `(복구 ${formatAt(at)})`;
+  const copies = pages.map((tx, i) => ({
+    ...tx,
+    id: i === 0 ? groupId : newId(),
+    groupId,
+    page: i + 1,
+    title: i === 0 ? `${tx.title || ''} ${mark}`.trim() : tx.title,
+    restoredCopyOf: String(tx.id),
+  }));
+  useStore.setState((s) => ({ transactions: [...s.transactions, ...copies] }));
+  return { groupId, ids: copies.map((c) => c.id) };
+}
+
+// 명세서(묶음)를 어느 때의 상태로 되돌린다. 지금 그 묶음의 장들을 빼고 그때의 장들을 원래 번호 그대로 넣는다.
+// 지금 내용은 사라지지 않는다 — 바뀐 장은 변경 기록에, 빠지는 장은 휴지통에 자동으로 남는다(store.persistChanges).
+export function revertGroupTo(groupKey, pages) {
+  const ids = new Set(pages.map((t) => String(t.id)));
+  useStore.setState((s) => ({
+    transactions: [
+      ...s.transactions.filter((t) => String(t.groupId || t.id) !== groupKey && !ids.has(String(t.id))),
+      ...pages,
+    ],
+  }));
+  return pages.length;
 }
 
 export const ACTION_LABEL = { add: '추가', change: '변경', delete: '삭제' };

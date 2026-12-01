@@ -11,6 +11,8 @@ import PrintOptions from './PrintOptions';
 import { applyItemChange, minutesToHM } from '../lib/transactionItems';
 import { createItemForFilters } from '../lib/itemTableView';
 import { matchReceiver, receiverInfo } from '../lib/companyLookup';
+import { announceSave } from '../lib/saveFeedback';
+import ExcelStatusNote from './ExcelStatusNote';
 import TransactionItemsTable from './TransactionItemsTable';
 import CollapsibleCard from './CollapsibleCard';
 import StatementPartiesCard from './StatementPartiesCard';
@@ -323,6 +325,7 @@ function NewTransaction() {
     setCurrentItems(items);
   };
 
+  const lastSavedRef = useRef(null);   // 방금 저장한 내용(같은 내용으로 또 누르면 묻는다)
   const handleSave = () => {
     if (!selectedCompany) return;
     // 저장은 언제나 새 명세서다 — 이미 저장된 명세서(같은 거래처·같은 달이어도)는 절대 바꾸지 않는다.
@@ -330,8 +333,18 @@ function NewTransaction() {
     // 12줄(한 장)이 넘으면 장마다 따로 된 명세서로 저장하고 하나의 묶음으로 잇는다(store.saveStatement).
     // 실수로 두 번 누른 경우를 막으려고, 같은 거래처에 줄까지 똑같은 명세서가 이미 있으면 한 번 묻는다.
     const sameItems = JSON.stringify(printItems);
+    // 방금 저장한 그대로(그 뒤 고친 것이 없음)면 그렇게 알려 주고 한 번 묻는다.
+    const sig = JSON.stringify({
+      company: selectedCompany, sheet: selectedSheet, year, date: currentDate, items: printItems, pageTitles,
+      supplierId: supplier.id, receiverId, receiverPatch, supplierPatch,
+    });
+    const justSaved = lastSavedRef.current === sig;
+    if (justSaved && !window.confirm(`방금 저장된 내역입니다.
+저장한 뒤 수정된 내용이 없습니다.
+
+그래도 ${selectedCompany} 명세서를 새로 하나 더 저장할까요? (이미 저장된 명세서는 그대로 둡니다)`)) return;
     const all = useStore.getState().transactions;
-    const duplicate = all.some((t) => t.companyName === selectedCompany && (t.page || 1) === 1
+    const duplicate = !justSaved && all.some((t) => t.companyName === selectedCompany && (t.page || 1) === 1
       && JSON.stringify(all.filter((m) => (m.groupId || m.id) === (t.groupId || t.id))
         .sort((a, b) => (a.page || 1) - (b.page || 1)).flatMap((m) => m.items || [])) === sameItems);
     if (duplicate && !window.confirm(`${selectedCompany}에 줄까지 똑같은 명세서가 이미 저장되어 있습니다.\n그래도 새 명세서로 하나 더 저장할까요? (기존 명세서는 그대로 둡니다)`)) return;
@@ -356,8 +369,9 @@ function NewTransaction() {
       viewKey: filtersKey(itemFilters),
       pageTitles,
     });
+    lastSavedRef.current = sig;
     const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장으로 나눠 저장)` : '';
-    alert(itemsFiltered
+    announceSave('저장되었습니다', itemsFiltered
       ? `${selectedCompany} 명세서를 저장했습니다${pagesNote}. (필터 상태 그대로 ${printItems.length}줄, 숨긴 ${currentItems.length - printItems.length}줄은 제외)`
       : `${selectedCompany} 거래명세서를 새 명세서로 저장했습니다${pagesNote}. (이미 저장된 명세서는 그대로입니다)`);
   };
@@ -495,6 +509,8 @@ function NewTransaction() {
                 </button>
               </div>
             </div>
+
+            <ExcelStatusNote />
 
             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: '0.75rem' }}>
               <div className="input-group" style={{ width: '150px', marginBottom: 0 }}>

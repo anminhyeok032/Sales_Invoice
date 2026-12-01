@@ -2,7 +2,9 @@ import React, { useState, useEffect } from 'react';
 import NewTransaction from './components/NewTransaction';
 import History from './components/History';
 import CompanyManager from './components/CompanyManager';
-import { FileSpreadsheet, History as HistoryIcon, Building2 } from 'lucide-react';
+import SaveToast from './components/SaveToast';
+import ArchiveView from './components/ArchiveView';
+import { FileSpreadsheet, History as HistoryIcon, Building2, ArchiveRestore } from 'lucide-react';
 import useStore, { initTransactionPersistence, isCompaniesDirty } from './store';
 import { initJsonBackup } from './lib/jsonBackup';
 import { initExcelBackup } from './lib/transactionExcelSync';
@@ -68,12 +70,20 @@ function App() {
         >
           <Building2 size={18} /> 거래처 정보 관리
         </button>
+        <button
+          className={`btn ${activeTab === 'archive' ? 'btn-primary' : ''}`}
+          onClick={() => switchTab('archive')}
+        >
+          <ArchiveRestore size={18} /> 변경 기록 · 휴지통
+        </button>
       </div>
 
       {/* Main Content Area */}
       {visited.new && <div hidden={activeTab !== 'new'}><NewTransaction /></div>}
       {visited.history && <div hidden={activeTab !== 'history'}><History /></div>}
       {visited.companies && <div hidden={activeTab !== 'companies'}><CompanyManager /></div>}
+      {visited.archive && <div hidden={activeTab !== 'archive'}><ArchiveView /></div>}
+      <SaveToast />
     </div>
   );
 }

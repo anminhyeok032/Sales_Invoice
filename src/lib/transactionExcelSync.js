@@ -69,3 +69,4 @@ export const connectExistingExcel = () => excelBackup.connectExisting();     // 
 export const reconnectExcelBackup = () => excelBackup.reconnect();
 export const disconnectExcelBackup = () => excelBackup.disconnect();
 export const writeExcelNow = (opts) => excelBackup.writeNow(opts);
+export const getExcelStatus = () => excelBackup.getStatus();

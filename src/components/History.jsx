@@ -27,7 +27,7 @@ import CollapsibleCard from './CollapsibleCard';
 import { applyOverride, patchFor } from '../lib/partyOverride';
 import { PartiesPanel } from './StatementPartiesCard';
 import PrintOptions from './PrintOptions';
-import HistoryArchive from './HistoryArchive';
+import { announceSave } from '../lib/saveFeedback';
 import { loadChangeLog, loadTrash } from '../lib/transactionDb';
 import { groupKeyOf, buildGroupView, effectiveTitle } from '../lib/statementPages';
 
@@ -546,8 +546,36 @@ function History() {
   }, [selectedTx?.id]);
   const changedElsewhere = () => baselineRef.current.id === selectedTx?.id && baselineRef.current.sig !== savedSignature(selectedTx);
 
+  // 저장한 뒤 아무것도 고치지 않고 다시 저장을 누르면 한 번 묻는다(저장됐는지 헷갈려 여러 번 누르는 경우).
+  // 저장 직후 다시 열린 명세서의 화면 내용(보이는 줄·제목·날짜·공급자·공급받는자·비고 설정·필터)을 기억해 두고 비교한다.
+  const contentSig = () => {
+    if (!selectedTx) return '';
+    const snap = { ...snapshotForSave() };
+    delete snap.at;
+    return JSON.stringify({
+      items: printItems, titles: editTitles, date: selectedTx.date,
+      supplierId: selectedTx.supplierId, receiverId: selectedTx.receiverId,
+      receiverOverride: selectedTx.receiverOverride, supplierOverride: selectedTx.supplierOverride,
+      snap, filters: filtersKey(itemFilters),
+    });
+  };
+  const justSavedRef = useRef(null);   // { pending: true } → 저장 직후 첫 화면에서 { id, sig }
+  useEffect(() => {
+    if (justSavedRef.current?.pending) justSavedRef.current = { id: selectedTx?.id ?? null, sig: contentSig() };
+  });
+  const unchangedSinceSave = () => {
+    const last = justSavedRef.current;
+    return Boolean(last && !last.pending && last.id === (selectedTx?.id ?? null) && last.sig === contentSig());
+  };
+  const confirmResave = (question) => !unchangedSinceSave()
+    || window.confirm(`방금 저장된 내역입니다.
+저장한 뒤 수정된 내용이 없습니다.
+
+${question}`);
+
   const handleSave = () => {
     if (!selectedTx) return;
+    if (!confirmResave(itemsFiltered ? '그래도 새 명세서로 하나 더 저장할까요?' : '그래도 다시 저장할까요?')) return;
     const statement = { ...selectedTx, pageTitles: editTitles, snapshot: snapshotForSave() };
 
     if (!itemsFiltered) {
@@ -562,6 +590,7 @@ function History() {
         ? { kind: 'group', key: selectedTx.groupView }
         : selectedTx.groupId ? { kind: 'page', id: selectedTx.id } : { kind: 'group', key: String(selectedTx.id) };
       const result = saveStatement(statement, target);
+      justSavedRef.current = { pending: true };
       openAfterSave(result, Boolean(selectedTx.groupView));
       // 방금 저장한 것이 새 기준(다음 저장 때 비교)
       setTimeout(() => {
@@ -569,9 +598,9 @@ function History() {
         const base = selectedTx.groupView ? { groupView: result.groupId, id: `group:${result.groupId}` } : sel;
         baselineRef.current = { id: base?.id ?? null, sig: savedSignature(base) };
       }, 0);
-      alert(result.savedIds.length > 1
+      announceSave('저장되었습니다', result.savedIds.length > 1
         ? `수정된 내용을 ${result.savedIds.length}장으로 나눠 저장했습니다.`
-        : '수정된 내용이 안전하게 저장되었습니다!');
+        : '수정된 내용이 안전하게 저장되었습니다.');
       return;
     }
 
@@ -579,9 +608,10 @@ function History() {
     // 원래 명세서에 덮어쓰면 숨긴 줄이 지워지므로 원본은 건드리지 않고 새 명세서로 남긴다.
     // 다시 저장해도 언제나 또 하나의 새 명세서가 된다(이미 저장된 명세서는 바꾸지 않는다).
     const result = saveStatement({ ...statement, items: printItems, viewKey: filtersKey(itemFilters) }, { kind: 'new' });
+    justSavedRef.current = { pending: true };
     // 저장된 상태를 바로 열어 보여준다. 다른 명세서가 선택되므로 필터는 저절로 풀린다.
     openAfterSave(result, true);
-    alert(`필터 상태 그대로 ${printItems.length}줄을 새 명세서로 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. (원래 명세서 ${allItems.length}줄은 그대로 남아 있습니다)`);
+    announceSave('저장되었습니다', `필터 상태 그대로 ${printItems.length}줄을 새 명세서로 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. (원래 명세서 ${allItems.length}줄은 그대로 남아 있습니다)`);
   };
 
   // 복사해서 저장: 지금 고친 내용(필터가 걸려 있으면 보이는 줄만)을 원래 명세서와 별개인 새 명세서로 저장한다.
@@ -589,9 +619,11 @@ function History() {
   // 이 사본이 덮어써지지 않는다(store/statementPages의 'copy').
   const handleSaveCopy = () => {
     if (!selectedTx) return;
+    if (!confirmResave('그래도 사본을 하나 더 만들까요?')) return;
     const result = saveStatement({ ...selectedTx, pageTitles: editTitles, items: printItems, snapshot: snapshotForSave() }, { kind: 'copy' });
+    justSavedRef.current = { pending: true };
     openAfterSave(result, true);
-    alert(`${printItems.length}줄을 새 명세서로 복사해 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. 원래 명세서는 그대로입니다.`);
+    announceSave('복사해 저장했습니다', `${printItems.length}줄을 새 명세서로 복사해 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. 원래 명세서는 그대로입니다.`);
   };
 
   return (
@@ -1044,8 +1076,6 @@ function History() {
             </div>
           )}
         </div>
-        {/* 휴지통·변경 기록(자동으로 쌓임). 처음에는 접혀 있다. */}
-        <HistoryArchive />
       </div>
 
       {/* 기존 프로그램 목록 화면 아래의 '매출' 줄처럼, 화면 아래에 붙어서 지금 조회된 목록 전체의
