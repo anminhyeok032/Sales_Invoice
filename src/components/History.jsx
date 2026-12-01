@@ -39,32 +39,32 @@ const pad2 = (n) => String(n).padStart(2, '0');
 const won = (n) => n.toLocaleString();
 const fmtDate = (key, raw) => (key ? `${key.slice(0, 4)}.${key.slice(4, 6)}.${key.slice(6, 8)}` : (raw || ''));
 
-// 기간 칸이 정확히 한 해(quarter 0)나 한 분기이면 그 값. 비어 있으면 전체. 그 밖에는 null(직접 입력).
+// 기간 칸이 정확히 한 해(month 0)나 한 달이면 그 값. 비어 있으면 전체. 그 밖에는 null(직접 입력).
 function periodOf(fromKey, toKey) {
-  if (!fromKey && !toKey) return { year: '', quarter: 0 };
+  if (!fromKey && !toKey) return { year: '', month: 0 };
   if (!fromKey || !toKey || fromKey.slice(0, 4) !== toKey.slice(0, 4)) return null;
   const year = fromKey.slice(0, 4);
   const md = `${fromKey.slice(4)}-${toKey.slice(4)}`;
-  if (md === '0101-1231') return { year, quarter: 0 };
-  for (let q = 1; q <= 4; q += 1) {
-    const last = new Date(Number(year), q * 3, 0).getDate();
-    if (md === `${pad2(q * 3 - 2)}01-${pad2(q * 3)}${pad2(last)}`) return { year, quarter: q };
+  if (md === '0101-1231') return { year, month: 0 };
+  for (let m = 1; m <= 12; m += 1) {
+    const last = new Date(Number(year), m, 0).getDate();
+    if (md === `${pad2(m)}01-${pad2(m)}${pad2(last)}`) return { year, month: m };
   }
   return null;
 }
 
-// 연도/분기 -> 기간 칸 글자(yy/mm/dd). quarter 0이면 그해 전체.
-function periodRange(year, quarter) {
-  const [m1, m2] = quarter ? [quarter * 3 - 2, quarter * 3] : [1, 12];
+// 연도/달 -> 기간 칸 글자(yy/mm/dd). month 0이면 그해 전체.
+function periodRange(year, month) {
+  const [m1, m2] = month ? [month, month] : [1, 12];
   const last = new Date(Number(year), m2, 0).getDate();
   const yy = String(year).slice(2);
   return [`${yy}/${pad2(m1)}/01`, `${yy}/${pad2(m2)}/${pad2(last)}`];
 }
 
-// 처음 열었을 때의 기간: 이 PC 시계 기준 올해의 지금 분기.
+// 처음 열었을 때의 기간: 이 PC 시계 기준 이번 달.
 function currentPeriodRange() {
   const now = new Date();
-  return periodRange(now.getFullYear(), Math.floor(now.getMonth() / 3) + 1);
+  return periodRange(now.getFullYear(), now.getMonth() + 1);
 }
 
 // 명세서에 고정할 공급자·공급받는자 칸(도장 그림은 빼고 — 커서 명세서마다 넣지 않는다)
@@ -304,17 +304,17 @@ function History() {
     { supply: 0, tax: 0, total: 0 },
   ), [filtered]);
 
-  // 연도/분기 빠른 선택. 따로 상태를 두지 않고 기간 칸을 채우기만 한다 —
-  // 기간 칸이 정확히 그 연도/분기이면 그 값으로 보이고, 직접 고친 기간이면 '직접 입력'.
+  // 연도/달 빠른 선택. 따로 상태를 두지 않고 기간 칸을 채우기만 한다 —
+  // 기간 칸이 정확히 그 연도/달이면 그 값으로 보이고, 직접 고친 기간이면 '직접 입력'.
   const period = periodOf(fromKey, toKey);
-  const setPeriod = (year, quarter) => {
+  const setPeriod = (year, month) => {
     if (!year) { setFromDate(''); setToDate(''); return; }
-    const [from, to] = periodRange(year, quarter);
+    const [from, to] = periodRange(year, month);
     setFromDate(from);
     setToDate(to);
   };
 
-  // 초기화는 처음 열었을 때와 같은 상태(올해 지금 분기)로. 전체를 보려면 연도에서 '전체'를 고른다.
+  // 초기화는 처음 열었을 때와 같은 상태(이번 달)로. 전체를 보려면 연도에서 '전체'를 고른다.
   const resetFilters = () => {
     const [from, to] = currentPeriodRange();
     setFromDate(from);
@@ -947,13 +947,13 @@ ${question}`);
                   {yearOptions.map((y) => <option key={y} value={y}>{y}년</option>)}
                   {!period && <option value="__custom">직접 입력</option>}
                 </select>
-                <select className="input-field" style={{ width: '9.5rem' }} title="분기"
+                <select className="input-field" style={{ width: '6.5rem' }} title="달"
                   disabled={!period || !period.year}
-                  value={period ? period.quarter : 0}
+                  value={period ? period.month : 0}
                   onChange={(e) => setPeriod(period.year, Number(e.target.value))}>
-                  <option value={0}>전체 분기</option>
-                  {[1, 2, 3, 4].map((q) => (
-                    <option key={q} value={q}>{q}/4 분기 ({pad2(q * 3 - 2)}~{pad2(q * 3)}월)</option>
+                  <option value={0}>전체 달</option>
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <option key={m} value={m}>{m}월</option>
                   ))}
                 </select>
                 <span className="history-filters__range">
@@ -1066,7 +1066,7 @@ ${question}`);
               </div>
               {filtered.length > VISIBLE_LIMIT && (
                 <p style={{ margin: '0.375rem 0 0', fontSize: '0.75rem', color: '#64748b' }}>
-                  {filtered.length.toLocaleString()}건 중 {VISIBLE_LIMIT}건만 표시합니다. 연도·분기나 거래처로 좁혀주세요.
+                  {filtered.length.toLocaleString()}건 중 {VISIBLE_LIMIT}건만 표시합니다. 연도·달이나 거래처로 좁혀주세요.
                   (아래 합계는 조회된 {filtered.length.toLocaleString()}건 전체 기준)
                 </p>
               )}
