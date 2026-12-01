@@ -273,7 +273,32 @@ function History() {
     return effectiveTitle([tx.title], 0) || effectiveTitle([members[0]?.title], 0);
   };
   // 장 번호 표시('2/3장'): 장마다 따로 저장돼도 저장할 때의 몇 장 중 몇 번째인지가 남아 있다(lib/statementPages.pageNoInfo).
-  const pageNoOf = (tx) => pageNoInfo(tx, membersByKey.get(groupKeyOf(tx)) || [tx]);
+  // 회사별 장 번호(켜고 끄는 단추): 지금 기간(연도·달 칸) 안에서 회사(상호)마다 쓴 시간 순서대로 1, 2, 3… / 그 회사의
+  // 전체 장 수를 매겨, 목록·창·인쇄 No.·엑셀 양식에 그 번호를 쓴다. 저장된 장 번호는 바꾸지 않는다 — 끄면 원래대로
+  // 각 장에 저장된 번호가 보이고, 장 번호는 지금처럼 장마다 고쳐 저장할 수 있다. 검색어·거래처 고르기와는 상관없이 센다.
+  const [companySeq, setCompanySeq] = useState(() => {
+    try { return localStorage.getItem('history.companySeq') === '1'; } catch { return false; }
+  });
+  const toggleCompanySeq = () => setCompanySeq((on) => {
+    try { localStorage.setItem('history.companySeq', on ? '0' : '1'); } catch { /* 저장 못 해도 화면은 동작 */ }
+    return !on;
+  });
+  const companySeqById = useMemo(() => {
+    if (!companySeq) return null;
+    const byCompany = new Map();
+    rows.filter((r) => isWithinRange(r.tx.date, fromKey, toKey)).forEach((r) => {
+      if (!byCompany.has(r.name)) byCompany.set(r.name, []);
+      byCompany.get(r.name).push(r);
+    });
+    const pageNum = (r) => Number(r.tx.pageLabel) || r.tx.page || 1;
+    const out = new Map();
+    byCompany.forEach((list) => {
+      list.sort((a, b) => a.order - b.order || pageNum(a) - pageNum(b));
+      list.forEach((r, i) => out.set(r.tx.id, { no: String(i + 1), total: list.length, text: `${i + 1}/${list.length}장`, company: true }));
+    });
+    return out;
+  }, [companySeq, rows, fromKey, toKey]);
+  const pageNoOf = (tx) => companySeqById?.get(tx.id) || pageNoInfo(tx, membersByKey.get(groupKeyOf(tx)) || [tx]);
 
   // 명세서 창 열기: 누른 장 하나만.
   const modalBodyRef = useRef(null);
@@ -331,7 +356,10 @@ function History() {
     try {
       const stampPng = await stampToPng(printSupplier?.stamp);
       const wb = buildStatementWorkbook({
-        tx: selectedTx, items: printItems, supplier: printSupplier, receiver: printReceiver,
+        tx: openedNo?.company
+          ? { ...selectedTx, pageLabels: [openedNo.no, ...editLabels.slice(1)], pageCount: openedNo.total }
+          : selectedTx,
+        items: printItems, supplier: printSupplier, receiver: printReceiver,
         printOptions: txPrintOptions, stampPng,
       });
       const safeName = String(printReceiver?.name || selectedTx.companyName || '').replace(/[\\/:*?"<>|]/g, '_');
@@ -529,7 +557,8 @@ function History() {
   // 열린 장의 '몇 장 중 몇 번째'(저장해 둔 값). 인쇄의 No. 칸에도 '2 / 3'으로 찍는다.
   const openedNo = selectedTx && !selectedTx.groupView ? pageNoOf(useStore.getState().transactions.find((t) => t.id === selectedTx.id) || selectedTx) : null;
   const printLabels = editLabels.map((l, i) => {
-    const no = String(l || '').trim() || (i === 0 && openedNo ? openedNo.no : '');
+    // 회사별 장 번호를 켜 두면 첫 장은 그 번호로 찍는다
+    const no = (i === 0 && openedNo?.company ? openedNo.no : '') || String(l || '').trim() || (i === 0 && openedNo ? openedNo.no : '');
     if (!no) return '';
     const total = i === 0 && openedNo?.total > 1 ? openedNo.total : 0;
     return total ? `${no} / ${total}` : no;
@@ -920,6 +949,12 @@ ${question}`);
                       </button>
                     </span>
                   ))}
+                <button type="button" className={`btn history-filters__dir${companySeq ? ' btn-primary' : ''}`} onClick={toggleCompanySeq}
+                  title={companySeq
+                    ? '켜짐: 이 기간 안에서 회사마다 쓴 시간 순서대로 장 번호(1/5장…)를 매겨 목록·창·인쇄에 씁니다. 누르면 끕니다(저장된 장 번호로)'
+                    : '꺼짐: 장마다 저장된 장 번호가 보입니다. 누르면 이 기간 안에서 회사마다 쓴 시간 순서대로 장 번호를 매깁니다'}>
+                  회사별 장 번호 {companySeq ? '켜짐' : '꺼짐'}
+                </button>
                 <strong className="history-filters__count">{filtered.length.toLocaleString()}건</strong>
                 {filterActive && (
                   <button className="btn" style={{ padding: '0.2rem 0.5rem', fontSize: '0.8125rem' }} onClick={resetFilters}>초기화</button>
@@ -1004,7 +1039,13 @@ ${question}`);
                 <span className="tx-modal__title">
                   {selectedTx.companyName} 명세서
                   {selectedTx.groupView && <span className="history-pages-badge">전체 {editTitles.length}장</span>}
-                  {openedNo && <span className="history-pages-badge" title="저장할 때 몇 장 중 몇 번째 장인지">{openedNo.text}</span>}
+                  {openedNo && (
+                    <span className="history-pages-badge" title={openedNo.company
+                      ? '회사별 장 번호: 이 기간에 이 회사에 쓴 순서(인쇄 No.에도 이 번호로 찍힘)'
+                      : '저장할 때 몇 장 중 몇 번째 장인지'}>
+                      {openedNo.company ? '회사별 ' : ''}{openedNo.text}
+                    </span>
+                  )}
                 </span>
                 <div className="tx-modal__actions">
                   <button className="btn" onClick={addItem}
