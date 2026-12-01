@@ -7,6 +7,7 @@ import {
 import CollapsibleCard from './CollapsibleCard';
 import { useTransparentStamp } from '../lib/stampImage';
 import { sortCompaniesByKeys, formatCreatedDate } from '../lib/companySort';
+import { reconcileCompanies } from '../lib/companyIds';
 
 function CompanyManager() {
   const {
@@ -53,7 +54,7 @@ function CompanyManager() {
         if (!alive) return;
         if (granted) {
           setSyncStatus('connected');
-          await loadFromFile(handle);
+          await loadFromFile(handle, { auto: true });
         } else {
           setSyncStatus('needs-permission');
         }
@@ -66,12 +67,22 @@ function CompanyManager() {
     return () => { alive = false; };
   }, []);
 
-  const loadFromFile = async (handle) => {
+  const loadFromFile = async (handle, { auto = false } = {}) => {
     try {
       const parsed = await readCompaniesFromHandle(handle);
-      setCompanies(parsed);
-      markCompaniesSynced(parsed);
-      setSyncError('');
+      const state = useStore.getState();
+      // 화면을 열 때 자동으로 읽는 경우: 앱에 엑셀로 아직 저장하지 않은 변경이 있으면 엑셀 내용으로 바꾸기 전에 묻는다.
+      if (auto && isCompaniesDirty(state) && !window.confirm(
+        '거래처 목록에 업체목록 엑셀로 아직 저장하지 않은 변경이 있습니다.\n'
+        + '엑셀 내용으로 맞출까요? (엑셀에 없는 거래처는 그대로 남습니다)\n\n'
+        + '[취소]를 누르면 앱의 목록을 그대로 두고, \'수정사항 저장하기\'로 엑셀에 저장할 수 있습니다.')) return;
+      // 덮어쓰기가 아니라 합치기: 사업자번호(없으면 상호)로 지금 거래처와 맞춰 id를 이어 쓰고, 엑셀에 없는 거래처는 남긴다.
+      // id가 바뀌지 않으므로 저장된 명세서의 공급받는자가 다른 회사로 바뀌지 않는다(lib/companyIds.js).
+      const r = reconcileCompanies(state.companies, parsed);
+      setCompanies(r.list);
+      // '엑셀과 맞춘 목록'은 엑셀에 있는 것까지만 — 앱에만 있는 거래처가 있으면 '저장 안 된 변경'으로 보여 엑셀에 저장하게 한다.
+      markCompaniesSynced(r.list.slice(0, r.list.length - r.keptOnlyInApp));
+      setSyncError(r.keptOnlyInApp ? `업체목록 엑셀에 없는 거래처 ${r.keptOnlyInApp}곳은 앱에 그대로 남겼습니다(엑셀에 넣으려면 '수정사항 저장하기').` : '');
     } catch (err) {
       setSyncError('엑셀 파일을 읽는 중 오류가 발생했습니다: ' + err.message);
     }
@@ -100,8 +111,12 @@ function CompanyManager() {
     try {
       const parsed = parseWorkbookToCompanies(await file.arrayBuffer());
       if (!parsed.length) throw new Error('거래처를 찾지 못했습니다. 업체목록 양식의 엑셀 파일인지 확인하세요.');
-      if (!window.confirm(`${file.name}의 거래처 ${parsed.length}곳으로 지금 목록(${companies.length}곳)을 바꿀까요?`)) return;
-      setCompanies(parsed);
+      // 합치기(덮어쓰기 아님): 같은 거래처는 엑셀 내용으로 고치고 id는 그대로, 새 거래처는 더하고, 엑셀에 없는 거래처는 남긴다.
+      const r = reconcileCompanies(companies, parsed);
+      if (!window.confirm(`${file.name}의 거래처 ${parsed.length}곳을 지금 목록에 합칠까요?\n`
+        + `· 새로 추가: ${r.added}곳\n· 엑셀 내용으로 고침: ${r.updated}곳\n· 그대로: ${r.unchanged}곳\n`
+        + `· 엑셀에 없어 그대로 남김: ${r.keptOnlyInApp}곳\n\n저장된 명세서의 공급받는자는 바뀌지 않습니다.`)) return;
+      setCompanies(r.list);
       setSyncError('');
     } catch (err) {
       setSyncError('엑셀에서 불러오지 못했습니다: ' + err.message);

@@ -15,7 +15,19 @@ import useStore from '../store';
 import { saveHandle, loadHandle, clearHandle, isFileSystemAccessSupported } from './fileHandleStore';
 
 // checkExisting(file): 이미 있는 파일을 연결할 때 덮어써도 되는지 본다. 괜찮으면 null, 아니면 확인 창에 보일 경고 글.
-export function createFileBackup({ handleKey, picker, makeContent, delayMs, watch, reaskOnClick = false, checkExisting }) {
+// countInFile(file): 그 파일에 든 명세서 수(모르면 null). countOf(state): 앱의 명세서 수.
+//
+// 줄어듦 보호: 파일은 쓸 때마다 앱 내용으로 통째로 바뀐다. 앱이 비었거나(브라우저 저장소가 지워짐, 새 PC·다른 프로필)
+// 갑자기 명세서가 크게 적으면, 그대로 쓰는 순간 파일에 있던 내역이 사라진다. 그래서 마지막으로 이 파일에 쓴 건수
+// (처음이면 파일에서 센 건수)보다 크게 줄었으면 쓰지 않고 멈춘다(blocked). 사용자가 '그래도 덮어쓰기'를 누를 때만 쓴다.
+const COUNT_KEY = (handleKey) => `fileBackupCount:${handleKey}`;
+const readCount = (handleKey) => {
+  try { const v = localStorage.getItem(COUNT_KEY(handleKey)); return v === null ? null : Number(v); } catch { return null; }
+};
+const saveCount = (handleKey, n) => { try { localStorage.setItem(COUNT_KEY(handleKey), String(n)); } catch { /* 없어도 동작 */ } };
+export const shrinksTooMuch = (before, after) => before > 0 && (after === 0 || before - after > Math.max(5, before * 0.1));
+
+export function createFileBackup({ handleKey, picker, makeContent, delayMs, watch, reaskOnClick = false, checkExisting, countInFile, countOf }) {
   let status = { state: 'checking', fileName: '', savedAt: '', error: '', busy: false };
   const listeners = new Set();
   const setStatus = (patch) => {
@@ -29,6 +41,7 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
   let writing = null;   // 쓰는 중이면 그 Promise
   let again = false;    // 쓰는 동안 또 바뀌었으면 끝난 뒤 한 번 더
 
+  let forceOnce = false;
   async function write() {
     if (!handle) return;
     // 저장소에서 내역을 다 읽기 전이면 쓰지 않는다 — 빈 목록으로 파일을 덮어쓰면 안 된다.
@@ -41,12 +54,30 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
           armReask();
           return;
         }
+        const state = useStore.getState();
+        if (countOf) {
+          const now = countOf(state);
+          let before = readCount(handleKey);
+          if (before === null && countInFile) {
+            before = await countInFile(await handle.getFile()).catch(() => null);
+          }
+          if (!forceOnce && before !== null && shrinksTooMuch(before, now)) {
+            setStatus({
+              blocked: { before, now },
+              error: `앱의 명세서(${now.toLocaleString()}건)가 ${handle.name}에 들어 있는 것(${before.toLocaleString()}건)보다 크게 적어서 파일을 덮어쓰지 않았습니다. `
+                + '이 PC·브라우저의 저장 내역이 비었거나 다른 곳일 수 있습니다. 정말 지금 내용으로 바꾸려면 \'그래도 덮어쓰기\'를 누르세요.',
+            });
+            return;
+          }
+        }
+        forceOnce = false;
         setStatus({ busy: true });
-        const content = await makeContent(useStore.getState());
+        const content = await makeContent(state);
         const writable = await handle.createWritable();
         await writable.write(content);
         await writable.close();
-        setStatus({ state: 'connected', savedAt: new Date().toLocaleTimeString(), error: '' });
+        if (countOf) saveCount(handleKey, countOf(state));
+        setStatus({ state: 'connected', savedAt: new Date().toLocaleTimeString(), error: '', blocked: null });
       } catch (err) {
         setStatus({ error: `저장 실패: ${err.message}` });
       } finally {
@@ -88,6 +119,7 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
   async function attach(picked) {
     await saveHandle(handleKey, picked);
     handle = picked;
+    try { localStorage.removeItem(COUNT_KEY(handleKey)); } catch { /* 없어도 동작 */ }
     setStatus({ state: 'connected', fileName: picked.name, error: '' });
     await write();
   }
@@ -146,8 +178,19 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
       if ((await picked.requestPermission({ mode: 'readwrite' })) !== 'granted') {
         throw new Error('파일에 쓰도록 허락하지 않아서 연결하지 않았습니다.');
       }
-      const warning = checkExisting ? await checkExisting(await picked.getFile()) : null;
+      const file = await picked.getFile();
+      const warning = checkExisting ? await checkExisting(file) : null;
       if (warning && !window.confirm(`${warning}\n\n연결하면 이 파일의 내용이 모두 앱의 저장 내역으로 바뀝니다. 계속할까요?`)) return;
+      // 파일에 든 명세서가 앱보다 크게 많으면(다른 PC의 백업 파일 등) 그 내역이 사라지므로 따로 한 번 더 묻는다.
+      const inFile = countInFile ? await countInFile(file).catch(() => null) : null;
+      const inApp = countOf ? countOf(useStore.getState()) : null;
+      if (inFile !== null && inApp !== null && shrinksTooMuch(inFile, inApp)) {
+        if (!window.confirm(`주의: ${picked.name}에는 명세서가 ${inFile.toLocaleString()}건 들어 있는데, 이 앱에는 ${inApp.toLocaleString()}건뿐입니다.\n`
+          + `연결하면 파일이 앱 내용(${inApp.toLocaleString()}건)으로 바뀌어 파일에만 있던 내역이 사라집니다.\n\n`
+          + '다른 PC의 내역을 옮기려는 것이라면 [취소]를 누르고, 그 PC에서 \'백업 파일 만들기\'로 만든 파일을 \'백업 파일 불러오기\'로 넣으세요.\n'
+          + '그래도 이 파일을 지금 앱 내용으로 바꿀까요?')) return;
+        forceOnce = true;
+      }
       await attach(picked);
     },
 
@@ -167,7 +210,7 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
       setStatus({ state: 'disconnected', fileName: '', savedAt: '', error: '' });
     },
 
-    // 지금 바로 쓰기(연결돼 있을 때만).
-    writeNow: () => write(),
+    // 지금 바로 쓰기(연결돼 있을 때만). force: 줄어듦 보호를 이번 한 번 넘긴다('그래도 덮어쓰기').
+    writeNow: ({ force = false } = {}) => { if (force) forceOnce = true; return write(); },
   };
 }

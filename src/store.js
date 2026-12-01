@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { loadTransactions, writeTransactionChanges, readTransactions } from './lib/transactionDb';
 import { planStatementSave } from './lib/statementPages';
+import { newCompanyId, repairCompanyLinks } from './lib/companyIds';
+import { makeSnapshot } from './lib/statementView';
 import { mergeLegacyTransactions } from './lib/legacyImport';
 
 export const EMPTY_SUPPLIER = {
@@ -154,7 +156,7 @@ const useStore = create(
       ],
       // 새 거래처는 목록 맨 위에 넣는다(방금 추가한 것을 바로 찾아 고칠 수 있게). createdAt은 등록일 정렬용.
       addCompany: (company) => set((state) => ({
-        companies: [{ ...company, id: Date.now().toString(), createdAt: Date.now() }, ...state.companies]
+        companies: [{ ...company, id: newCompanyId(), createdAt: Date.now() }, ...state.companies]
       })),
       updateCompany: (id, updatedCompany) => set((state) => ({
         companies: state.companies.map(c => c.id === id ? { ...c, ...updatedCompany } : c)
@@ -183,55 +185,20 @@ const useStore = create(
       // 가장 최근에 saveTransaction으로 저장한 명세서({ id, seq }). 저장된 내역 화면이 탭을 옮겨도 계속
       // 살아 있어서, 다른 화면에서 저장한 것이 그쪽 필터에 가려지거나 옛 사본으로 남지 않게 알려 주는 용도.
       lastSaved: null,
+      // 변경 기록·휴지통이 바뀔 때마다 1씩 오른다(저장하지 않음). 화면과 백업 파일이 이것을 보고 다시 읽는다.
+      historySeq: 0,
       setTransactions: (transactions) => set({ transactions }),
 
-      // 저장한 명세서의 id를 돌려준다(저장 뒤에 그 명세서를 바로 열어 보여줄 때 쓴다).
-      saveTransaction: (transaction) => {
-        let savedId = '';
-        set((state) => {
-          // 이미 목록에 있는 내역(id를 들고 온 경우)은 반드시 그 id로 찾는다.
-          // (연도, 월, 거래처명)만으로 찾으면 같은 달에 같은 거래처로 발행한 다른
-          // 명세서를 덮어쓴다 — 기존 프로그램에서 가져온 내역에는 그런 조합이
-          // 575건 있고 한 조합에 최대 13건까지 몰려 있다.
-          //
-          // id가 없는 새 저장은 (연도, 월, 거래처명, viewKey)가 같은 것을 갱신한다.
-          // viewKey는 필터를 건 채로 저장했을 때의 필터 조건이다. 저장은 "지금 출력되는 상태"만
-          // 저장하므로, 필터 조건이 다르면 같은 달·같은 거래처라도 별개 명세서다. 필터 없이 저장한
-          // 전체 명세서는 viewKey가 ''라서 예전처럼 한 달에 하나로 갱신된다.
-          // 기존 프로그램에서 가져온 내역('gdb-')은 여기서 자동으로 짝지어 덮어쓰지 않는다.
-          const viewKey = transaction.viewKey || '';
-          const existingIndex = transaction.id
-            ? state.transactions.findIndex(t => t.id === transaction.id)
-            : state.transactions.findIndex(
-                t => !String(t.id).startsWith('gdb-')
-                  && t.year === transaction.year && t.month === transaction.month
-                  && t.companyName === transaction.companyName
-                  && (t.viewKey || '') === viewKey
-              );
-
-          if (existingIndex >= 0) {
-            // Update existing
-            const newTransactions = [...state.transactions];
-            const id = newTransactions[existingIndex].id || newTransactionId();
-            newTransactions[existingIndex] = { ...newTransactions[existingIndex], ...transaction, id };
-            savedId = id;
-            return { transactions: newTransactions, lastSaved: { id, seq: (state.lastSaved?.seq || 0) + 1 } };
-          }
-          // Add new
-          savedId = newTransactionId();
-          return {
-            transactions: [...state.transactions, { ...transaction, id: savedId }],
-            lastSaved: { id: savedId, seq: (state.lastSaved?.seq || 0) + 1 },
-          };
-        });
-        return savedId;
-      },
+      // (예전의 saveTransaction은 연도·월·거래처가 같은 명세서를 찾아 덮어썼다 — 같은 거래처의 다음 명세서를
+      //  저장하면 앞 명세서가 지워져서 없앴다. 저장은 모두 saveStatement로 한다.)
       // 장 단위 저장(lib/statementPages.js). 12줄이 넘으면 장마다 따로 된 기록으로 남기고 groupId로 잇는다.
       // target은 planStatementSave 설명 참고. 반환: { savedIds, groupId } — 저장 뒤 그 장/묶음을 바로 열 때 쓴다.
       saveStatement: (statement, target = { kind: 'new' }) => {
         let result = { savedIds: [], groupId: '' };
         set((state) => {
-          const plan = planStatementSave(state.transactions, statement, target, newTransactionId);
+          // 발행할 때의 공급자·공급받는자·출력 설정을 명세서에 고정한다(이미 고정 값을 들고 오면 그대로).
+          const fixed = statement.snapshot ? statement : { ...statement, snapshot: makeSnapshot(state, statement) };
+          const plan = planStatementSave(state.transactions, fixed, target, newTransactionId);
           const replaced = new Set([...plan.removeIds, ...plan.pages.map((p) => p.id)]);
           result = { savedIds: plan.savedIds, groupId: plan.pages[0]?.groupId || '' };
           return {
@@ -252,7 +219,8 @@ const useStore = create(
 
       // 기존 프로그램에서 가져온 내역을 합친다. 같은 id는 덮어쓰고 나머지는 그대로 둔다.
       importTransactions: (incoming) => set((state) => ({
-        transactions: mergeLegacyTransactions(state.transactions, incoming),
+        transactions: mergeLegacyTransactions(state.transactions,
+          incoming.map((t) => (t.snapshot ? t : { ...t, snapshot: makeSnapshot(state, t) }))),
       })),
 
       // Local excel backup of the saved transaction history (write-only, File System Access API handle lives in IndexedDB)
@@ -302,6 +270,7 @@ const useStore = create(
         delete rest.transactions;
         delete rest.transactionsLoaded;
         delete rest.lastSaved;
+        delete rest.historySeq;
         return rest;
       },
     }
@@ -325,6 +294,19 @@ const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('�
 
 const keyOf = (t) => String(t.id);
 
+// 변경 기록 한 줄: 무엇이(id·거래처·작성일자·제목) 어떻게(더함/바뀜/지움) 바뀌었는지와, 바뀌기 전·후 내용 전체.
+// 명세서를 바꾸는 모든 길(새 명세서 저장, 저장된 내역 수정, 지우기, 기존 프로그램·백업 가져오기)이 여기를 지나므로
+// 어디서 바꿨든 빠짐없이 남는다.
+const summaryOf = (t) => ({
+  id: keyOf(t), groupId: String(t.groupId || t.id), page: t.page || 1,
+  companyName: t.companyName || '', date: t.date || '', title: t.title || '',
+  lines: (t.items || []).length,
+  supply: (t.items || []).reduce((a, i) => a + (Number(i.supply) || 0), 0),
+});
+// 고정 값(snapshot)만 더하거나 바뀐 것은 명세서 내용이 바뀐 것이 아니라 기록하지 않는다.
+const withoutSnapshot = (t) => { const c = { ...t }; delete c.snapshot; return c; };
+const sameContent = (a, b) => JSON.stringify(withoutSnapshot(a)) === JSON.stringify(withoutSnapshot(b));
+
 function persistChanges(list) {
   const puts = [];
   const seen = new Set();
@@ -336,12 +318,28 @@ function persistChanges(list) {
   const deleteIds = [...persistedById.keys()].filter((k) => !seen.has(k));
   if (puts.length === 0 && deleteIds.length === 0) return;
 
+  const at = new Date().toISOString();
+  const logEntries = [];
+  const trashEntries = [];
+  puts.forEach((t) => {
+    const before = persistedById.get(keyOf(t));
+    if (before && sameContent(before, t)) return;   // 내용이 같으면(객체만 새로 만든 것) 기록하지 않는다
+    logEntries.push({ at, action: before ? 'change' : 'add', ...summaryOf(t), before: before || null, after: t });
+  });
+  deleteIds.forEach((k) => {
+    const before = persistedById.get(k);
+    if (!before) return;
+    logEntries.push({ at, action: 'delete', ...summaryOf(before), before, after: null });
+    trashEntries.push({ trashId: `${k}@${at}`, deletedAt: at, tx: before });
+  });
+
   persistedById = new Map(list.map((t) => [keyOf(t), t]));
   // 순서대로 쓴다(앞의 쓰기가 끝난 뒤 다음 쓰기). 한 번 실패해도 다음 쓰기는 계속한다.
   writeChain = writeChain
-    .then(() => writeTransactionChanges(puts, deleteIds))
+    .then(() => writeTransactionChanges(puts, deleteIds, logEntries, trashEntries))
     .then(() => {
-      channel?.postMessage({ changed: puts.map(keyOf), deleted: deleteIds });
+      channel?.postMessage({ changed: puts.map(keyOf), deleted: deleteIds, history: true });
+      if (logEntries.length || trashEntries.length) bumpHistory();
     })
     .catch((err) => {
       console.error('저장된 내역을 IndexedDB에 쓰지 못했습니다:', err);
@@ -354,7 +352,13 @@ function persistChanges(list) {
 
 // 다른 창이 저장한 것을 이 창의 목록에 반영한다. 반영 결과를 "저장소와 같은 상태"로 기록해 두어
 // 이 창이 그것을 다시 쓰지 않게 한다.
-async function applyRemoteChanges({ changed = [], deleted = [] }) {
+// 변경 기록·휴지통이 늘었음을 화면(휴지통·변경 기록 보기, 백업 파일 자동 저장)에 알린다.
+function bumpHistory() {
+  useStore.setState((s) => ({ historySeq: (s.historySeq || 0) + 1 }));
+}
+
+async function applyRemoteChanges({ changed = [], deleted = [], history = false }) {
+  if (history) bumpHistory();   // 다른 창이 남긴 기록
   const fresh = await readTransactions(changed);
   const freshById = new Map(fresh.map((t) => [keyOf(t), t]));
   const gone = new Set([...deleted, ...changed.filter((k) => !freshById.has(k))]);
@@ -411,6 +415,27 @@ async function doInitTransactionPersistence() {
     channel.onmessage = (event) => {
       applyRemoteChanges(event.data || {}).catch((err) => console.error('다른 창의 저장을 반영하지 못했습니다:', err));
     };
+  }
+
+  // 한 번만: (1) 업체목록 줄 번호로 정해졌던 거래처 id를 고정 id로 바꾸고, 그 id를 가리키던 명세서를 바로잡는다.
+  // (2) 공급자·공급받는자·출력 설정이 고정되지 않은 명세서에 지금 값을 고정한다. 바뀐 것은 위 구독이 저장한다.
+  const st = useStore.getState();
+  const repaired = repairCompanyLinks(st);
+  if (repaired) {
+    let synced = st.companiesSyncedJson;
+    try {
+      const list = JSON.parse(synced || '[]');
+      synced = JSON.stringify(list.map((c) => (repaired.idMap.has(c.id) ? { ...c, id: repaired.idMap.get(c.id) } : c)));
+    } catch { /* 그대로 */ }
+    useStore.setState({
+      companies: repaired.companies, transactions: repaired.transactions,
+      receiverAliases: repaired.receiverAliases, companiesSyncedJson: synced,
+    });
+    console.info(`거래처 고정 id로 바꿈: 명세서 ${repaired.relinked}건 다시 연결(그중 다른 회사를 가리키던 ${repaired.corrected}건 바로잡음)`);
+  }
+  const now = useStore.getState();
+  if (now.transactions.some((t) => !t.snapshot)) {
+    useStore.setState({ transactions: now.transactions.map((t) => (t.snapshot ? t : { ...t, snapshot: makeSnapshot(now, t) })) });
   }
 }
 

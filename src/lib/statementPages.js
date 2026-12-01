@@ -57,7 +57,9 @@ const pick = (statement) => {
 // 저장할 내용을 장 기록들로 바꾼다. 실제로 바꾸는 것은 store.saveStatementPages가 한다.
 //   statement: 공통 칸 + items(이번에 저장할 줄 전부) + pageTitles(장마다 쓴 제목)
 //   target:
-//     { kind: 'new' }              — 새로 저장. (연도, 월, 거래처, viewKey)가 같은 묶음이 있으면 그 묶음을 갈아 끼운다
+//     { kind: 'new' }              — 언제나 새 명세서(새 묶음). 이미 저장된 명세서는 절대 건드리지 않는다.
+//                                    (예전에는 연도·월·거래처가 같은 명세서를 찾아 갈아 끼웠는데, 같은 거래처의
+//                                    다음 명세서를 쓰고 저장하면 앞 명세서가 지워졌다)
 //     { kind: 'group', key }       — 그 묶음 전체를 갈아 끼운다(묶음을 열어 고친 경우, 예전 기록 하나 포함)
 //     { kind: 'page', id }         — 묶음 안의 한 장만 갈아 끼운다(그 장이 12줄을 넘으면 그 자리에 장이 늘어난다)
 //     { kind: 'copy' }             — 언제나 새 묶음(사본). viewKey를 'copy:<묶음 id>'로 둬서 나중의 'new' 저장이
@@ -71,17 +73,6 @@ export function planStatementSave(transactions, statement, target, newId) {
 
   let key = null;
   if (target.kind === 'group') key = target.key;
-  if (target.kind === 'new') {
-    const viewKey = statement.viewKey || '';
-    // 기존 프로그램 명세서(묶음 열쇠가 'gdb-…')는 짝짓지 않는다. 장으로 나눈 기존 명세서의 2장부터는 id가 새것이라
-    // id만 보면 걸러지지 않는다 — 그러면 새로 쓴 명세서가 기존 명세서 자리(gdb- id)에 들어가 기존 내용을 지우고,
-    // 다음에 gdb를 다시 가져올 때 이 새 명세서까지 지워진다.
-    const match = transactions.find((t) => !groupKeyOf(t).startsWith('gdb-')
-      && t.year === statement.year && t.month === statement.month
-      && t.companyName === statement.companyName
-      && (t.viewKey || '') === viewKey);
-    if (match) key = groupKeyOf(match);
-  }
 
   if (target.kind === 'page') {
     const page = transactions.find((t) => t.id === target.id);

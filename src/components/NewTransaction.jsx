@@ -325,8 +325,16 @@ function NewTransaction() {
 
   const handleSave = () => {
     if (!selectedCompany) return;
+    // 저장은 언제나 새 명세서다 — 이미 저장된 명세서(같은 거래처·같은 달이어도)는 절대 바꾸지 않는다.
+    // 저장된 명세서를 고치려면 '저장된 내역 조회'에서 그 명세서를 열어 고친다.
     // 12줄(한 장)이 넘으면 장마다 따로 된 명세서로 저장하고 하나의 묶음으로 잇는다(store.saveStatement).
-    // 같은 (연도, 월, 거래처, 필터 조건)으로 다시 저장하면 그 묶음을 통째로 갈아 끼운다.
+    // 실수로 두 번 누른 경우를 막으려고, 같은 거래처에 줄까지 똑같은 명세서가 이미 있으면 한 번 묻는다.
+    const sameItems = JSON.stringify(printItems);
+    const all = useStore.getState().transactions;
+    const duplicate = all.some((t) => t.companyName === selectedCompany && (t.page || 1) === 1
+      && JSON.stringify(all.filter((m) => (m.groupId || m.id) === (t.groupId || t.id))
+        .sort((a, b) => (a.page || 1) - (b.page || 1)).flatMap((m) => m.items || [])) === sameItems);
+    if (duplicate && !window.confirm(`${selectedCompany}에 줄까지 똑같은 명세서가 이미 저장되어 있습니다.\n그래도 새 명세서로 하나 더 저장할까요? (기존 명세서는 그대로 둡니다)`)) return;
     const { savedIds } = saveStatement({
       year: year,
       month: parseInt(selectedSheet),
@@ -344,15 +352,14 @@ function NewTransaction() {
       // 저장하는 것은 회사 전체 내역이 아니라 "지금 출력을 누르면 나오는 그 상태"다:
       // 필터로 남긴 줄을, 정렬·이동·합치기를 한 그 순서 그대로. 숨긴 줄은 이 명세서에 포함되지 않는다.
       items: printItems,
-      // 어떤 필터 상태로 저장했는지. 필터 조건이 다르면 같은 달·같은 거래처여도 별개 명세서로 남고,
-      // 같은 조건으로 다시 저장하면 그 명세서를 갱신한다(store.saveTransaction).
+      // 어떤 필터 상태로 저장했는지(기록용).
       viewKey: filtersKey(itemFilters),
       pageTitles,
     });
     const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장으로 나눠 저장)` : '';
     alert(itemsFiltered
       ? `${selectedCompany} 명세서를 저장했습니다${pagesNote}. (필터 상태 그대로 ${printItems.length}줄, 숨긴 ${currentItems.length - printItems.length}줄은 제외)`
-      : `${selectedCompany} 거래명세서가 로컬에 저장되었습니다${pagesNote}!`);
+      : `${selectedCompany} 거래명세서를 새 명세서로 저장했습니다${pagesNote}. (이미 저장된 명세서는 그대로입니다)`);
   };
 
   const receiverBase = receiverInfo(receiverMatch.company, selectedCompany);

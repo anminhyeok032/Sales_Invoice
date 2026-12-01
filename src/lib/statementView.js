@@ -15,7 +15,8 @@ export function listContext(companies, receiverAliases = {}) {
 export function summarizeForList(tx, ctx) {
   const company = ctx.byId.get(tx.receiverId) || ctx.byId.get(ctx.aliases[tx.companyName])
     || ctx.companies.find((c) => c.name === tx.companyName);
-  const override = patchFor(tx.receiverOverride, company?.id ?? '');
+  // 발행할 때 고정해 둔 공급받는자(snapshot)가 있으면 그 상호.
+  const override = tx.snapshot?.receiver || patchFor(tx.receiverOverride, company?.id ?? '');
   const named = (tx.items || []).filter((i) => String(i.name || '').trim());
   const totals = computeTotals(tx.items || []);
   // 기존 DB에는 상호 앞뒤에 공백이 붙은 것이 있다. 화면에서는 안 보이지만 정렬하면 맨 앞으로
@@ -42,15 +43,50 @@ export function receiverMatchFor(tx, companies, receiverAliases = {}) {
   return auto;
 }
 
-export function printedReceiver(tx, companies, receiverAliases = {}, match = receiverMatchFor(tx, companies, receiverAliases)) {
+// ---------- 발행할 때 고정해 두는 값(snapshot) ----------
+// 저장된 명세서는 공급자·공급받는자를 id로만 기억해서, 나중에 거래처·공급자 정보를 고치거나 지우면 옛 명세서도
+// 바뀐 정보로 찍혔다. 그래서 저장할 때 '이 명세서로 찍힌 공급자·공급받는자 칸'과 출력 설정(비고)을 명세서 안에
+// 함께 남긴다(tx.snapshot). 다시 출력·내보내기할 때는 이것을 그대로 쓴다. 도장 그림은 커서 명세서마다 넣지 않고
+// 지금 그 공급자의 도장을 쓴다.
+const PARTY_FIELDS = ['id', 'name', 'regNo', 'president', 'address', 'businessType', 'businessItem', 'phone', 'account'];
+const pickParty = (p) => Object.fromEntries(PARTY_FIELDS.map((f) => [f, p?.[f] ?? '']));
+
+// 고정 값이 없을 때(또는 고정하는 순간) 지금 목록으로 계산한 값.
+export function livePrintedReceiver(tx, companies, receiverAliases = {}, match = receiverMatchFor(tx, companies, receiverAliases)) {
   const base = receiverInfo(match.company, tx.companyName);
   return applyOverride(base, patchFor(tx.receiverOverride, match.company?.id ?? ''));
 }
-
 // 저장할 때 골랐던 공급자(없거나 지웠으면 기본 공급자) + 이 명세서에서만 고친 칸.
-export function printedSupplier(state, tx) {
+export function livePrintedSupplier(state, tx) {
   const supplier = resolveSupplier(state, tx.supplierId);
   return applyOverride(supplier, tx.supplierOverride?.[supplier.id]);
+}
+
+export function makeSnapshot(state, tx) {
+  return {
+    supplier: pickParty(livePrintedSupplier(state, tx)),
+    receiver: pickParty(livePrintedReceiver(tx, state.companies || [], state.receiverAliases || {})),
+    printOptions: { showNote: true, showDailySum: true, ...(state.printOptions || {}) },
+    at: new Date().toISOString(),
+  };
+}
+
+export function printedReceiver(tx, companies, receiverAliases = {}, match) {
+  if (tx.snapshot?.receiver) return { ...tx.snapshot.receiver };
+  return livePrintedReceiver(tx, companies, receiverAliases, match);
+}
+
+export function printedSupplier(state, tx) {
+  if (tx.snapshot?.supplier) {
+    // 글자 칸은 고정 값, 도장은 지금 그 공급자(지웠으면 기본 공급자)의 것
+    return { ...resolveSupplier(state, tx.supplierId), ...tx.snapshot.supplier };
+  }
+  return livePrintedSupplier(state, tx);
+}
+
+// 이 명세서의 출력 설정(비고 칸). 고정 값이 없으면 지금 설정.
+export function statementPrintOptions(state, tx) {
+  return tx?.snapshot?.printOptions || state.printOptions || {};
 }
 
 // ---------- 인쇄되는 비고 ----------

@@ -13,11 +13,17 @@
 // 명세서를 지워 버렸다(각 창이 자기가 알던 목록 전체를 덮어씀). 이제는 바뀐 명세서만 쓰고 지운
 // 명세서만 지우므로 다른 창의 저장을 건드리지 않는다. v1의 목록은 업그레이드할 때 'tx'로 옮기고,
 // 'kv'의 옛 목록은 손대지 않고 남겨 둔다(옮기기 전 상태의 사본).
+//
+// v3: 'log'(변경 기록)와 'trash'(휴지통) 스토어. 명세서를 더하고·바꾸고·지울 때마다 같은 트랜잭션 안에서
+// 기록을 남기므로, 명세서가 바뀌었는데 기록이 없는 일은 생기지 않는다. 바뀌기 전 내용(before)을 통째로 남겨서
+// 덮어쓰거나 지운 내용도 언제든 되살릴 수 있다. 지운 명세서는 휴지통에도 들어간다. 둘 다 자동으로 쌓이기만 한다.
 
 const DB_NAME = '거래명세서-자동-관리-data';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const KV_STORE = 'kv';
 const TX_STORE = 'tx';
+const LOG_STORE = 'log';       // { seq(자동), at, action: 'add'|'change'|'delete', id, …요약, before, after }
+const TRASH_STORE = 'trash';   // { trashId, deletedAt, tx }
 const LEGACY_KEY = 'transactions';
 // 'tx' 스토어를 한 번이라도 준비했는지. 없으면 최초 실행(아직 저장한 적 없음).
 const READY_KEY = 'txStoreReady';
@@ -33,6 +39,8 @@ function openDb() {
       const upgradeTx = req.transaction;
       if (!db.objectStoreNames.contains(KV_STORE)) db.createObjectStore(KV_STORE);
       if (!db.objectStoreNames.contains(TX_STORE)) db.createObjectStore(TX_STORE);
+      if (!db.objectStoreNames.contains(LOG_STORE)) db.createObjectStore(LOG_STORE, { keyPath: 'seq', autoIncrement: true });
+      if (!db.objectStoreNames.contains(TRASH_STORE)) db.createObjectStore(TRASH_STORE, { keyPath: 'trashId' });
       // v1 -> v2: 통째로 들어 있던 목록을 한 건씩 옮긴다(같은 업그레이드 트랜잭션 안이라 중간에 끊기지 않는다).
       if (event.oldVersion === 1) {
         const kv = upgradeTx.objectStore(KV_STORE);
@@ -76,14 +84,62 @@ export async function loadTransactions() {
   return allReq.result;
 }
 
-// 바뀐 명세서만 쓰고 지운 명세서만 지운다(한 트랜잭션). 처음 준비 표시도 함께 남긴다.
-export async function writeTransactionChanges(puts = [], deleteIds = []) {
+// 바뀐 명세서만 쓰고 지운 명세서만 지운다. 변경 기록과 휴지통도 같은 트랜잭션에서 함께 쓴다.
+// 처음 준비 표시도 함께 남긴다.
+export async function writeTransactionChanges(puts = [], deleteIds = [], logEntries = [], trashEntries = []) {
   const db = await openDb();
-  const tx = db.transaction([KV_STORE, TX_STORE], 'readwrite');
+  const tx = db.transaction([KV_STORE, TX_STORE, LOG_STORE, TRASH_STORE], 'readwrite');
   const store = tx.objectStore(TX_STORE);
   puts.forEach((t) => store.put(t, String(t.id)));
   deleteIds.forEach((id) => store.delete(String(id)));
+  const log = tx.objectStore(LOG_STORE);
+  logEntries.forEach((e) => log.add(e));
+  const trash = tx.objectStore(TRASH_STORE);
+  trashEntries.forEach((e) => trash.put(e));
   tx.objectStore(KV_STORE).put(true, READY_KEY);
+  return done(tx);
+}
+
+// 변경 기록 전부(오래된 것부터).
+export async function loadChangeLog() {
+  const db = await openDb();
+  const tx = db.transaction(LOG_STORE, 'readonly');
+  const req = tx.objectStore(LOG_STORE).getAll();
+  await done(tx);
+  return req.result;
+}
+
+// 휴지통 전부(먼저 지운 것부터).
+export async function loadTrash() {
+  const db = await openDb();
+  const tx = db.transaction(TRASH_STORE, 'readonly');
+  const req = tx.objectStore(TRASH_STORE).getAll();
+  await done(tx);
+  return req.result.sort((a, b) => String(a.deletedAt).localeCompare(String(b.deletedAt)));
+}
+
+// 휴지통에서 꺼낸(되살린) 것을 휴지통에서 뺀다. 변경 기록에는 되살린 일이 '추가'로 남는다.
+export async function removeFromTrash(trashIds) {
+  const db = await openDb();
+  const tx = db.transaction(TRASH_STORE, 'readwrite');
+  trashIds.forEach((id) => tx.objectStore(TRASH_STORE).delete(id));
+  return done(tx);
+}
+
+// 백업 파일에서 되살릴 때: 없는 휴지통 항목·변경 기록만 더한다(이미 있는 것은 그대로).
+export async function mergeHistory(logEntries = [], trashEntries = []) {
+  const db = await openDb();
+  const existingLog = new Set((await loadChangeLog()).map((e) => `${e.at}|${e.id}|${e.action}`));
+  const tx = db.transaction([LOG_STORE, TRASH_STORE], 'readwrite');
+  const log = tx.objectStore(LOG_STORE);
+  logEntries.forEach((e) => {
+    if (existingLog.has(`${e.at}|${e.id}|${e.action}`)) return;
+    const copy = { ...e };
+    delete copy.seq;
+    log.add(copy);
+  });
+  const trash = tx.objectStore(TRASH_STORE);
+  trashEntries.forEach((e) => { if (e && e.trashId) trash.put(e); });
   return done(tx);
 }
 

@@ -7,9 +7,23 @@
 import { createFileBackup } from './fileBackup';
 import * as XLSX from 'xlsx';
 import { buildViewWorkbook, workbookBuffer } from './excelViewWriter';
+import { loadChangeLog, loadTrash } from './transactionDb';
 
 // 연결하려고 고른 엑셀 파일이 덮어써도 되는 파일인지: 이 앱의 엑셀 보기 파일(목록·품목 시트)이나 예전 형식의
 // 엑셀 백업(첫 줄이 연도·월·거래처명 … 공급가액)이면 괜찮다. 빈 파일도 괜찮다. 그 밖(가공일지 등)은 경고한다.
+// 엑셀 보기 파일의 '목록' 시트에 든 명세서 수(맨 오른쪽 '명세서 ID'가 채워진 줄). 예전 형식이면 모름(null).
+async function countInFile(file) {
+  if (!file.size) return 0;
+  const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', sheets: ['목록'] });
+  const ws = wb.Sheets['목록'];
+  if (!ws) return null;
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
+  const head = (rows[1] || []).map(String);
+  const idCol = head.indexOf('명세서 ID');
+  if (idCol < 0) return null;
+  return rows.slice(2).filter((r) => r && r[idCol] != null && String(r[idCol]).trim() !== '').length;
+}
+
 async function checkExisting(file) {
   if (!file.size) return null;
   let wb;
@@ -34,13 +48,18 @@ const excelBackup = createFileBackup({
       accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] },
     }],
   },
-  makeContent: (state) => workbookBuffer(buildViewWorkbook(state)),
+  makeContent: async (state) => {
+    const [changeLog, trash] = await Promise.all([loadChangeLog().catch(() => []), loadTrash().catch(() => [])]);
+    return workbookBuffer(buildViewWorkbook(state, { changeLog, trash }));
+  },
   // 내역이 수천 건이면 만드는 데 몇 초 걸린다. 마지막 변경 뒤 잠깐 모았다가 한 번에 쓴다.
   delayMs: 5000,
-  watch: ['transactions', 'companies', 'suppliers', 'defaultSupplierId', 'receiverAliases', 'printOptions'],
+  watch: ['transactions', 'companies', 'suppliers', 'defaultSupplierId', 'receiverAliases', 'printOptions', 'historySeq'],
   // 엑셀 연결은 화면의 주 단추라, 크롬이 쓰기 허락을 거뒀으면 앱 안을 처음 누를 때 다시 묻는다(fileBackup.js).
   reaskOnClick: true,
   checkExisting,
+  countInFile,
+  countOf: (state) => state.transactions.length,
 });
 
 export const useExcelBackupStatus = excelBackup.useStatus;
@@ -49,4 +68,4 @@ export const connectExcelBackup = () => excelBackup.connect();               // 
 export const connectExistingExcel = () => excelBackup.connectExisting();     // 이미 있는 파일 연결
 export const reconnectExcelBackup = () => excelBackup.reconnect();
 export const disconnectExcelBackup = () => excelBackup.disconnect();
-export const writeExcelNow = () => excelBackup.writeNow();
+export const writeExcelNow = (opts) => excelBackup.writeNow(opts);

@@ -62,10 +62,12 @@ const EMPTY_ROW = { date: '', name: '', spec: '', unit: '', qty: '', price: '', 
 
 // 인쇄되는 A4 한 장 = 공급받는자 보관용(파랑) + 공급자 보관용(빨강).
 // 양식(테두리·항목명)은 보관용 색, 입력된 내용은 모두 검정.
-const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, date }, ref) => {
+const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, date, printOptions }, ref) => {
   const MAX_ROWS = PRINT_ROWS_PER_PAGE;
   const items = data || [];
-  const { showNote = true, showDailySum = true } = useStore((s) => s.printOptions) || {};
+  // 출력 설정: 저장된 명세서는 그 명세서에 고정된 설정(printOptions 속성), 새 명세서 작성은 지금 설정.
+  const storeOptions = useStore((s) => s.printOptions);
+  const { showNote = true, showDailySum = true } = printOptions || storeOptions || {};
   // 예전 프로그램 도장(BMP)의 자홍색 배경을 투명하게
   const stampSrc = useTransparentStamp(supplier?.stamp);
 
@@ -194,10 +196,11 @@ const TransactionPrintTemplate = React.forwardRef(({ data, receiver, supplier, d
             </thead>
             <tbody>
               {displayItems.map((item, index) => {
+                // 바로 윗줄과 날짜가 같으면 날짜 대신 '"'(위와 같음)를 찍는다.
                 const showDate = !(index > 0 && item.date && item.date === displayItems[index - 1].date);
                 return (
                   <tr key={index}>
-                    <td colSpan={span('items', 0)} className="text-center"><FitText>{showDate ? itemDateLabel(item.date) : ''}</FitText></td>
+                    <td colSpan={span('items', 0)} className="text-center"><FitText>{showDate ? itemDateLabel(item.date) : '"'}</FitText></td>
                     <td colSpan={span('items', 1)}><FitText>{item.name}</FitText></td>
                     <td colSpan={span('items', 2)}><FitText>{item.spec}</FitText></td>
                     <td colSpan={span('items', 3)} className="text-center"><FitText>{printedUnit(item.unit)}</FitText></td>

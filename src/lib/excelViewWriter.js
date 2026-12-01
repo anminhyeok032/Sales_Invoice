@@ -95,6 +95,36 @@ const VIEW_SHEETS = {
       { key: 'phone', header: '전화', width: 15 },
     ],
   },
+  trash: {
+    name: '휴지통',
+    columns: [
+      { key: 'deletedAt', header: '지운 때', width: 17 },
+      { key: 'date', header: '작성일자', width: 12 },
+      { key: 'company', header: '상호명', width: 24 },
+      { key: 'title', header: '제목', width: 18 },
+      { key: 'page', header: '장', width: 5 },
+      { key: 'first', header: '첫 품목', width: 30 },
+      { key: 'lines', header: '줄 수', width: 7, numFmt: MONEY },
+      { key: 'supply', header: '금액', width: 14, numFmt: MONEY, sum: true },
+      { key: 'id', header: '명세서 ID', width: 22 },
+    ],
+  },
+  log: {
+    name: '변경 기록',
+    columns: [
+      { key: 'at', header: '때', width: 17 },
+      { key: 'action', header: '동작', width: 7 },
+      { key: 'date', header: '작성일자', width: 12 },
+      { key: 'company', header: '상호명', width: 24 },
+      { key: 'title', header: '제목', width: 18 },
+      { key: 'page', header: '장', width: 5 },
+      { key: 'lines', header: '줄 수', width: 7, numFmt: MONEY },
+      { key: 'beforeLines', header: '바뀌기 전 줄 수', width: 10, numFmt: MONEY },
+      { key: 'supply', header: '금액', width: 14, numFmt: MONEY },
+      { key: 'beforeSupply', header: '바뀌기 전 금액', width: 14, numFmt: MONEY },
+      { key: 'id', header: '명세서 ID', width: 22 },
+    ],
+  },
   suppliers: {
     name: '공급자',
     columns: [
@@ -176,7 +206,17 @@ function addTableSheet(wb, spec, rows, createdAt) {
   return ws;
 }
 
-export function buildViewWorkbook(state) {
+// history: { changeLog, trash } — 있으면 '휴지통'·'변경 기록' 시트도 만든다(바뀌기 전 내용 전체는 JSON 백업에 있다).
+const LOG_ROWS_LIMIT = 20000;
+const localTime = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso || '');
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+const sumSupply = (t) => (t?.items || []).reduce((a, i) => a + (Number(i.supply) || 0), 0);
+
+export function buildViewWorkbook(state, history = null) {
   const view = buildExcelView(state);
   const wb = new ExcelJS.Workbook();
   wb.creator = '거래명세서 자동 관리';
@@ -187,6 +227,20 @@ export function buildViewWorkbook(state) {
   addTableSheet(wb, VIEW_SHEETS.merged, view.merged, createdAt);
   addTableSheet(wb, VIEW_SHEETS.companies, view.companies, createdAt);
   addTableSheet(wb, VIEW_SHEETS.suppliers, view.suppliers, createdAt);
+  if (history) {
+    const trashRows = [...(history.trash || [])].reverse().map((e) => ({
+      deletedAt: localTime(e.deletedAt), date: e.tx.date || '', company: e.tx.companyName || '', title: e.tx.title || '',
+      page: e.tx.page || 1, first: e.tx.items?.[0]?.name || '', lines: (e.tx.items || []).length, supply: sumSupply(e.tx), id: String(e.tx.id),
+    }));
+    addTableSheet(wb, VIEW_SHEETS.trash, trashRows, createdAt);
+    const LABEL = { add: '추가', change: '변경', delete: '삭제' };
+    const logRows = (history.changeLog || []).slice(-LOG_ROWS_LIMIT).reverse().map((e) => ({
+      at: localTime(e.at), action: LABEL[e.action] || e.action, date: e.date || '', company: e.companyName || '', title: e.title || '',
+      page: e.page || 1, lines: e.lines, beforeLines: e.before ? (e.before.items || []).length : '', supply: e.supply,
+      beforeSupply: e.before ? sumSupply(e.before) : '', id: e.id,
+    }));
+    addTableSheet(wb, VIEW_SHEETS.log, logRows, createdAt);
+  }
   return wb;
 }
 
@@ -343,7 +397,7 @@ export function buildStatementWorkbook({ tx, items, supplier, receiver, printOpt
       const prev = pageItems[k - 1];
       const showDate = !(k > 0 && it.date && prev && it.date === prev.date);
       const row = newRow(6.15);
-      put(row, grid.items[0], showDate ? itemDateLabel(it.date) : '', { align: 'center', border: b });
+      put(row, grid.items[0], showDate ? itemDateLabel(it.date) : '"', { align: 'center', border: b });
       put(row, grid.items[1], it.name || '', { border: b });
       put(row, grid.items[2], it.spec || '', { border: b });
       put(row, grid.items[3], printedUnit(it.unit), { align: 'center', border: b });

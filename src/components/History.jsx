@@ -6,7 +6,7 @@ import { filterItems, isFilterActive, filtersKey } from '../lib/itemTableView';
 import TransactionPrintTemplate from './TransactionPrintTemplate';
 import { Printer, Trash2, Plus, Save, Link2, Unlink, DatabaseBackup, Download, Upload, FileSpreadsheet, ChevronDown, ChevronRight, Copy, RefreshCw, Settings, CheckCircle2 } from 'lucide-react';
 import {
-  useJsonBackupStatus, reconnectJsonBackup, disconnectJsonBackup,
+  useJsonBackupStatus, reconnectJsonBackup, disconnectJsonBackup, writeJsonNow,
   downloadBackup, parseBackup, summarizeRestore, applyRestore,
 } from '../lib/jsonBackup';
 import {
@@ -27,6 +27,8 @@ import CollapsibleCard from './CollapsibleCard';
 import { applyOverride, patchFor } from '../lib/partyOverride';
 import { PartiesPanel } from './StatementPartiesCard';
 import PrintOptions from './PrintOptions';
+import HistoryArchive from './HistoryArchive';
+import { loadChangeLog, loadTrash } from '../lib/transactionDb';
 import { groupKeyOf, buildGroupView, effectiveTitle } from '../lib/statementPages';
 
 // 한 번에 그리는 최대 줄 수. 가져온 내역이 수천 건이라 전부 그리면 목록이 버벅인다.
@@ -64,6 +66,10 @@ function currentPeriodRange() {
   return periodRange(now.getFullYear(), Math.floor(now.getMonth() / 3) + 1);
 }
 
+// 명세서에 고정할 공급자·공급받는자 칸(도장 그림은 빼고 — 커서 명세서마다 넣지 않는다)
+const PRINTED_FIELDS = ['id', 'name', 'regNo', 'president', 'address', 'businessType', 'businessItem', 'phone', 'account'];
+const pickPrinted = (p) => Object.fromEntries(PRINTED_FIELDS.map((f) => [f, p?.[f] ?? '']));
+
 function History() {
   const {
     transactions, transactionsLoaded, lastSaved, companies, deleteTransaction, deleteTransactions, saveStatement,
@@ -74,7 +80,13 @@ function History() {
   // 없거나, 그 공급자를 지웠으면 기본 공급자.
   const supplier = useStore((state) => resolveSupplier(state, selectedTx?.supplierId));
   // 자동 작성에서 이 명세서만 고쳐 둔 공급자/공급받는자 칸. 여기서는 고치지 않고 출력에만 반영한다.
-  const printSupplier = applyOverride(supplier, selectedTx?.supplierOverride?.[supplier.id]);
+  // 발행할 때 고정해 둔 값(snapshot)이 있으면 그것을 그대로 보이고 찍는다 — 나중에 공급자·거래처 정보를
+  // 고쳐도 이 명세서는 발행한 그대로다. 여기서 공급자·공급받는자를 다른 곳으로 바꿔 고르면 그 부분만 새로 정한다.
+  const snapSupplier = selectedTx?.snapshot?.supplier;
+  const snapReceiver = selectedTx?.snapshot?.receiver;
+  const printSupplier = snapSupplier
+    ? { ...supplier, ...snapSupplier }
+    : applyOverride(supplier, selectedTx?.supplierOverride?.[supplier.id]);
 
   // 공급받는자: 저장할 때 고른 거래처(receiverId). 이 기능 전에 저장돼 엑셀 이름('가나')만
   // 남아 있거나 그 거래처를 지웠으면, 자동 작성과 같은 방식으로 이름을 비교해 찾는다.
@@ -85,7 +97,32 @@ function History() {
   );
   const receiverBase = selectedTx && receiverInfo(receiverMatch.company, selectedTx.companyName);
   const receiverPatch = selectedTx && patchFor(selectedTx.receiverOverride, receiverMatch.company?.id ?? '');
-  const printReceiver = selectedTx && applyOverride(receiverBase, receiverPatch);
+  const printReceiver = selectedTx && (snapReceiver ? { ...snapReceiver } : applyOverride(receiverBase, receiverPatch));
+  // 이 명세서의 출력 설정(비고 칸) — 고정 값이 없으면 지금 기본 설정
+  const globalPrintOptions = useStore((state) => state.printOptions);
+  const txPrintOptions = selectedTx?.snapshot?.printOptions || globalPrintOptions;
+  const setTxPrintOptions = (patch) => setSelectedTx({
+    ...selectedTx, snapshot: { ...(selectedTx.snapshot || {}), printOptions: { ...txPrintOptions, ...patch } },
+  });
+  // 저장할 때 명세서에 고정할 값: 지금 화면에 보이는(찍히는) 그대로.
+  const snapshotForSave = () => ({
+    ...(selectedTx.snapshot || {}),
+    supplier: pickPrinted(printSupplier),
+    receiver: pickPrinted(printReceiver),
+    printOptions: { ...txPrintOptions },
+    at: selectedTx.snapshot?.at || new Date().toISOString(),
+  });
+  // 공급자·공급받는자를 다른 곳으로 바꿔 고르면 그 부분의 고정 값을 지우고 새로 정한다(저장할 때 다시 고정됨).
+  const chooseSupplier = (id) => {
+    const snapshot = selectedTx.snapshot ? { ...selectedTx.snapshot } : undefined;
+    if (snapshot) delete snapshot.supplier;
+    setSelectedTx({ ...selectedTx, supplierId: id, snapshot });
+  };
+  const chooseReceiver = (id) => {
+    const snapshot = selectedTx.snapshot ? { ...selectedTx.snapshot } : undefined;
+    if (snapshot) delete snapshot.receiver;
+    setSelectedTx({ ...selectedTx, receiverId: id, snapshot });
+  };
   const printRef = useRef();
   const importInputRef = useRef();
   const restoreInputRef = useRef();
@@ -279,8 +316,10 @@ function History() {
       if (err.name !== 'AbortError') setExcelError('엑셀: ' + err.message);
     }
   };
-  const handleExportExcel = () => runExcel(() =>
-    downloadWorkbook(buildViewWorkbook(useStore.getState()), stamped('거래명세서-보기', 'xlsx')));
+  const handleExportExcel = () => runExcel(async () => {
+    const [changeLog, trash] = await Promise.all([loadChangeLog().catch(() => []), loadTrash().catch(() => [])]);
+    return downloadWorkbook(buildViewWorkbook(useStore.getState(), { changeLog, trash }), stamped('거래명세서-보기', 'xlsx'));
+  });
 
   // 고른 명세서 한 건을 인쇄 양식 모양 그대로 엑셀로(지금 출력되는 상태 = 필터·수정 반영).
   const handleStatementExcel = async () => {
@@ -289,7 +328,7 @@ function History() {
       const stampPng = await stampToPng(printSupplier?.stamp);
       const wb = buildStatementWorkbook({
         tx: selectedTx, items: printItems, supplier: printSupplier, receiver: printReceiver,
-        printOptions: useStore.getState().printOptions, stampPng,
+        printOptions: txPrintOptions, stampPng,
       });
       const safeName = String(printReceiver?.name || selectedTx.companyName || '').replace(/[\\/:*?"<>|]/g, '_');
       await downloadWorkbook(wb, `거래명세서_${safeName}_${String(selectedTx.date || '').replace(/[^0-9]/g, '')}.xlsx`);
@@ -320,7 +359,7 @@ function History() {
         '',
         `거래명세서 ${backup.transactions.length.toLocaleString()}건`,
         `  · 새로 추가: ${s.added.toLocaleString()}건`,
-        `  · 백업 내용으로 덮어씀: ${s.overwritten.toLocaleString()}건`,
+        `  · 앱에 같은 명세서가 있지만 내용이 달라 백업 내용을 사본으로 추가: ${s.conflicts.toLocaleString()}건 (앱의 명세서는 그대로)`,
         `  · 이미 같음: ${s.unchanged.toLocaleString()}건`,
         `  · 앱에만 있어서 그대로 둠: ${s.keptOnlyInApp.toLocaleString()}건`,
         `거래처 ${s.newCompanies}곳, 공급자 ${s.newSuppliers}곳 추가 (이미 있는 것은 그대로 둡니다)`,
@@ -329,7 +368,7 @@ function History() {
       ];
       if (!window.confirm(lines.join('\n'))) return;
       applyRestore(backup);
-      setImportNotice(`JSON 백업에서 거래명세서 ${(s.added + s.overwritten).toLocaleString()}건을 복원했습니다.`);
+      setImportNotice(`JSON 백업에서 거래명세서 ${(s.added + s.conflicts).toLocaleString()}건을 추가했습니다 (앱에 있던 명세서는 하나도 바꾸지 않았습니다).`);
     });
   };
 
@@ -490,19 +529,46 @@ function History() {
     else setSelectedTx(state.transactions.find((t) => t.id === savedIds[0]) || null);
   };
 
+  // 열어 둔 명세서가 그 뒤 다른 곳(다른 창, 기존 프로그램 데이터 다시 읽기 등)에서 바뀌었는지: 열 때의 저장 내용과
+  // 지금 저장된 내용을 비교한다. 같은 명세서를 두 곳에서 고쳐 한쪽 수정이 조용히 사라지는 것을 막는다.
+  const savedSignature = (tx) => {
+    if (!tx) return '';
+    const all = useStore.getState().transactions;
+    const key = tx.groupView || (tx.groupId ? null : String(tx.id));
+    const members = key ? all.filter((t) => groupKeyOf(t) === key) : all.filter((t) => t.id === tx.id);
+    return JSON.stringify(members.sort((a, b) => (a.page || 1) - (b.page || 1)));
+  };
+  const baselineRef = useRef({ id: null, sig: '' });
+  useEffect(() => {
+    baselineRef.current = { id: selectedTx?.id ?? null, sig: savedSignature(selectedTx) };
+    // 다른 명세서를 열었을 때만(같은 명세서를 고치는 동안은 그대로)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTx?.id]);
+  const changedElsewhere = () => baselineRef.current.id === selectedTx?.id && baselineRef.current.sig !== savedSignature(selectedTx);
+
   const handleSave = () => {
     if (!selectedTx) return;
-    const statement = { ...selectedTx, pageTitles: editTitles };
+    const statement = { ...selectedTx, pageTitles: editTitles, snapshot: snapshotForSave() };
 
     if (!itemsFiltered) {
       // 필터가 없으면 이 명세서를 그대로 갱신한다. 12줄이 넘으면 장마다 나눠 저장한다(store.saveStatement).
       //  - 묶음 전체를 열었으면 그 묶음의 장들을 통째로 갈아 끼운다
       //  - 한 장을 열었으면 그 장만(넘친 줄은 바로 뒤에 새 장으로), 예전 기록 하나면 그 기록을 장으로 나눈다
+      if (changedElsewhere() && !window.confirm(
+        '이 명세서를 연 뒤에 다른 곳(다른 창이나 기존 프로그램 데이터 다시 읽기)에서 이 명세서가 바뀌었습니다.\n'
+        + '지금 화면의 내용으로 저장하면 그쪽에서 바꾼 내용은 덮어써집니다(변경 기록에는 남습니다).\n\n'
+        + '그래도 저장할까요? [취소]: 저장하지 않음 — 다시 열면 바뀐 내용이 보입니다. \'복사해서 새로 저장\'으로 따로 남길 수도 있습니다.')) return;
       const target = selectedTx.groupView
         ? { kind: 'group', key: selectedTx.groupView }
         : selectedTx.groupId ? { kind: 'page', id: selectedTx.id } : { kind: 'group', key: String(selectedTx.id) };
       const result = saveStatement(statement, target);
       openAfterSave(result, Boolean(selectedTx.groupView));
+      // 방금 저장한 것이 새 기준(다음 저장 때 비교)
+      setTimeout(() => {
+        const sel = useStore.getState().transactions.find((t) => t.id === result.savedIds[0]);
+        const base = selectedTx.groupView ? { groupView: result.groupId, id: `group:${result.groupId}` } : sel;
+        baselineRef.current = { id: base?.id ?? null, sig: savedSignature(base) };
+      }, 0);
       alert(result.savedIds.length > 1
         ? `수정된 내용을 ${result.savedIds.length}장으로 나눠 저장했습니다.`
         : '수정된 내용이 안전하게 저장되었습니다!');
@@ -511,7 +577,7 @@ function History() {
 
     // 필터가 걸려 있으면 "지금 출력되는 상태"(보이는 줄, 정렬·이동·합치기한 순서 그대로)만 따로 저장한다.
     // 원래 명세서에 덮어쓰면 숨긴 줄이 지워지므로 원본은 건드리지 않고 새 명세서로 남긴다.
-    // 같은 필터 조건으로 다시 저장하면 그 새 명세서가 갱신된다(viewKey).
+    // 다시 저장해도 언제나 또 하나의 새 명세서가 된다(이미 저장된 명세서는 바꾸지 않는다).
     const result = saveStatement({ ...statement, items: printItems, viewKey: filtersKey(itemFilters) }, { kind: 'new' });
     // 저장된 상태를 바로 열어 보여준다. 다른 명세서가 선택되므로 필터는 저절로 풀린다.
     openAfterSave(result, true);
@@ -523,7 +589,7 @@ function History() {
   // 이 사본이 덮어써지지 않는다(store/statementPages의 'copy').
   const handleSaveCopy = () => {
     if (!selectedTx) return;
-    const result = saveStatement({ ...selectedTx, pageTitles: editTitles, items: printItems }, { kind: 'copy' });
+    const result = saveStatement({ ...selectedTx, pageTitles: editTitles, items: printItems, snapshot: snapshotForSave() }, { kind: 'copy' });
     openAfterSave(result, true);
     alert(`${printItems.length}줄을 새 명세서로 복사해 저장했습니다${result.savedIds.length > 1 ? ` (${result.savedIds.length}장)` : ''}. 원래 명세서는 그대로입니다.`);
   };
@@ -675,8 +741,28 @@ function History() {
           </details>
         </div>
 
-        {(excelError || excelBackup.error) && <span className="history-tools__msg history-tools__msg--error">{excelError || excelBackup.error}</span>}
-        {(jsonError || jsonBackup.error) && <span className="history-tools__msg history-tools__msg--error">{jsonError || jsonBackup.error}</span>}
+        {(excelError || excelBackup.error) && (
+          <span className="history-tools__msg history-tools__msg--error">
+            {excelError || excelBackup.error}
+            {excelBackup.blocked && (
+              <button className="btn" style={{ marginLeft: '0.5rem', padding: '0.1rem 0.5rem' }}
+                onClick={() => window.confirm(`엑셀 파일의 ${excelBackup.blocked.before}건이 지금 앱 내용(${excelBackup.blocked.now}건)으로 바뀝니다. 정말 덮어쓸까요?`) && runExcel(() => writeExcelNow({ force: true }))}>
+                그래도 덮어쓰기
+              </button>
+            )}
+          </span>
+        )}
+        {(jsonError || jsonBackup.error) && (
+          <span className="history-tools__msg history-tools__msg--error">
+            {jsonError || jsonBackup.error}
+            {jsonBackup.blocked && (
+              <button className="btn" style={{ marginLeft: '0.5rem', padding: '0.1rem 0.5rem' }}
+                onClick={() => window.confirm(`자동 백업 파일의 ${jsonBackup.blocked.before}건이 지금 앱 내용(${jsonBackup.blocked.now}건)으로 바뀝니다. 정말 덮어쓸까요?`) && runJson(() => writeJsonNow({ force: true }))}>
+                그래도 덮어쓰기
+              </button>
+            )}
+          </span>
+        )}
         {importError && <span className="history-tools__msg history-tools__msg--error">{importError}</span>}
         {importNotice && <span className="history-tools__msg history-tools__msg--ok">{importNotice}</span>}
       </div>
@@ -911,23 +997,29 @@ function History() {
                     onChange={e => setSelectedTx({ ...selectedTx, date: e.target.value })}
                   />
                 </div>
-                <PrintOptions />
+                <PrintOptions value={txPrintOptions} onChange={setTxPrintOptions} label="이 명세서의 비고" />
               </div>
 
               {/* 칸 내용은 자동 작성에서만 고친다. 여기서는 누구로 찍을지만 고른다. */}
               <div style={{ marginBottom: '0.75rem' }}>
+                {(snapSupplier || snapReceiver) && (
+                  <p style={{ margin: '0 0 0.35rem', fontSize: '0.75rem', color: '#64748b' }}>
+                    발행할 때 고정된 공급자·공급받는자 정보로 보입니다(거래처·공급자 정보를 나중에 고쳐도 이 명세서는 그대로).
+                    다른 곳으로 바꿔 고르면 그 정보로 다시 정해집니다.
+                  </p>
+                )}
                 <PartiesPanel
                   readOnly
-                  supplierBase={supplier}
-                  supplierPatch={selectedTx.supplierOverride?.[supplier.id]}
+                  supplierBase={snapSupplier ? printSupplier : supplier}
+                  supplierPatch={snapSupplier ? undefined : selectedTx.supplierOverride?.[supplier.id]}
                   supplierId={supplier.id}
-                  onSupplierChange={(id) => setSelectedTx({ ...selectedTx, supplierId: id })}
-                  receiverBase={receiverBase}
-                  receiverPatch={receiverPatch}
+                  onSupplierChange={chooseSupplier}
+                  receiverBase={snapReceiver ? printReceiver : receiverBase}
+                  receiverPatch={snapReceiver ? undefined : receiverPatch}
                   companies={companies}
                   excelName={selectedTx.companyName}
                   receiverMatch={receiverMatch}
-                  onReceiverChoose={(id) => setSelectedTx({ ...selectedTx, receiverId: id })}
+                  onReceiverChoose={chooseReceiver}
                 />
               </div>
 
@@ -952,6 +1044,8 @@ function History() {
             </div>
           )}
         </div>
+        {/* 휴지통·변경 기록(자동으로 쌓임). 처음에는 접혀 있다. */}
+        <HistoryArchive />
       </div>
 
       {/* 기존 프로그램 목록 화면 아래의 '매출' 줄처럼, 화면 아래에 붙어서 지금 조회된 목록 전체의
@@ -976,6 +1070,7 @@ function History() {
             supplier={printSupplier}
             receiver={printReceiver}
             date={selectedTx.date}
+            printOptions={txPrintOptions}
           />
         </div>
       )}

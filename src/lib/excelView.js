@@ -3,7 +3,7 @@
 // 엑셀은 보기 전용 사본이다 — 원본은 앱(과 JSON 백업)이고, 엑셀에서 고친 내용은 앱으로 돌아오지 않는다.
 // 값은 모두 앱 화면과 같은 함수(statementView.js)로 계산해서, 저장된 내역 조회 목록·인쇄물과 같게 한다.
 import { PRINT_ROWS_PER_PAGE, isMergedItem } from './transactionItems';
-import { listContext, summarizeForList, printedSupplier, printedNotes, transactionOrigin } from './statementView';
+import { listContext, summarizeForList, printedSupplier, printedNotes, transactionOrigin, statementPrintOptions } from './statementView';
 import { groupKeyOf } from './statementPages';
 
 // 'YYYYMMDD' -> 엑셀 날짜로 쓸 Date (UTC 자정 — 시간대 때문에 하루가 밀리지 않게). 모르면 null.
@@ -66,7 +66,7 @@ export function buildExcelView(state) {
       id: String(tx.id),
     });
 
-    const notes = printedNotes(items, printOptions);
+    const notes = printedNotes(items, statementPrintOptions({ printOptions }, tx));
     items.forEach((item, i) => {
       itemRows.push({
         id: String(tx.id),
