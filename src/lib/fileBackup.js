@@ -27,6 +27,18 @@ const readCount = (handleKey) => {
 const saveCount = (handleKey, n) => { try { localStorage.setItem(COUNT_KEY(handleKey), String(n)); } catch { /* 없어도 동작 */ } };
 export const shrinksTooMuch = (before, after) => before > 0 && (after === 0 || before - after > Math.max(5, before * 0.1));
 
+// 파일이 다른 곳에 잡혀 있어 못 쓴 경우. 크롬은 임시 파일에 다 쓴 뒤 원래 파일과 바꿔치기하는데, 그 순간 원래 파일이
+// 엑셀에 열려 있거나(엑셀은 연 파일을 잠근다) OneDrive·백신이 잡고 있거나 다른 창이 쓰는 중이면 이런 오류를 낸다.
+// ('…the state had changed since it was read from disk' 등)
+const isFileBusy = (err) => ['InvalidStateError', 'NoModificationAllowedError', 'NotReadableError', 'InvalidModificationError'].includes(err?.name)
+  || /state had changed|in use|locked|being used/i.test(String(err?.message || ''));
+const RETRY_MS = 30000;   // 못 쓰면 이만큼 뒤에 다시 쓴다(엑셀을 닫으면 저절로 저장되게)
+
+// 앱 창이 여러 개여도 같은 파일에는 한 번에 한 창만 쓴다(Web Locks — 같은 PC·같은 브라우저의 창끼리 순서를 맞춘다).
+const withFileLock = (key, fn) => (typeof navigator !== 'undefined' && navigator.locks?.request
+  ? navigator.locks.request(`거래명세서-파일저장:${key}`, fn)
+  : fn());
+
 export function createFileBackup({ handleKey, picker, makeContent, delayMs, watch, reaskOnClick = false, checkExisting, countInFile, countOf }) {
   let status = { state: 'checking', fileName: '', savedAt: '', error: '', busy: false };
   const listeners = new Set();
@@ -42,12 +54,15 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
   let again = false;    // 쓰는 동안 또 바뀌었으면 끝난 뒤 한 번 더
 
   let forceOnce = false;
+  let retryTimer = null;
   async function write() {
     if (!handle) return;
     // 저장소에서 내역을 다 읽기 전이면 쓰지 않는다 — 빈 목록으로 파일을 덮어쓰면 안 된다.
     if (!useStore.getState().transactionsLoaded) return;
     if (writing) { again = true; return; }
-    writing = (async () => {
+    clearTimeout(retryTimer);
+    writing = withFileLock(handleKey, async () => {
+      let writable = null;
       try {
         if ((await handle.queryPermission({ mode: 'readwrite' })) !== 'granted') {
           setStatus({ state: 'needs-permission' });
@@ -73,17 +88,29 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
         forceOnce = false;
         setStatus({ busy: true });
         const content = await makeContent(state);
-        const writable = await handle.createWritable();
+        writable = await handle.createWritable();
         await writable.write(content);
         await writable.close();
+        writable = null;
         if (countOf) saveCount(handleKey, countOf(state));
-        setStatus({ state: 'connected', savedAt: new Date().toLocaleTimeString(), error: '', blocked: null });
+        setStatus({ state: 'connected', savedAt: new Date().toLocaleTimeString(), error: '', blocked: null, retrying: false });
       } catch (err) {
-        setStatus({ error: `저장 실패: ${err.message}` });
+        // 쓰다 만 임시 파일은 버린다(원래 파일은 그대로 — 바꿔치기 전에 실패했으므로 마지막 저장 내용이 남아 있다).
+        if (writable) await writable.abort().catch(() => {});
+        const when = new Date(Date.now() + RETRY_MS).toLocaleTimeString();
+        setStatus({
+          retrying: true,
+          error: isFileBusy(err)
+            ? `${handle.name}에 저장하지 못했습니다. 엑셀에서 이 파일을 열어 두었거나(또는 OneDrive·백신이 잠깐 잡고 있음) 다른 곳에서 쓰는 중입니다. `
+              + `엑셀에서 닫으면 저절로 다시 저장합니다(30초마다 다시 시도, 다음 ${when}). 앱의 저장 내역은 안전합니다.`
+            : `저장 실패: ${err.message} — 30초마다 다시 시도합니다(다음 ${when}). 앱의 저장 내역은 안전합니다.`,
+        });
+        // 연결돼 있는 동안 다시 시도한다(허락이 꺼지면 write가 needs-permission으로 바꾸고 멈춘다).
+        retryTimer = setTimeout(() => { if (handle && status.state === 'connected') write(); }, RETRY_MS);
       } finally {
         setStatus({ busy: false });
       }
-    })();
+    });
     await writing;
     writing = null;
     if (again) { again = false; await write(); }
@@ -205,6 +232,7 @@ export function createFileBackup({ handleKey, picker, makeContent, delayMs, watc
 
     async disconnect() {
       clearTimeout(timer);
+      clearTimeout(retryTimer);
       await clearHandle(handleKey);
       handle = null;
       setStatus({ state: 'disconnected', fileName: '', savedAt: '', error: '' });
