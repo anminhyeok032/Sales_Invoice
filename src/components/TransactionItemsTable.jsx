@@ -470,8 +470,8 @@ function TransactionItemsTable({
 
   // 칸 골라 합계 보기: Shift를 누른 채 칸을 누를 때마다 그 칸이 더해진다(다시 누르면 빠진다). Shift를 누른 채
   // 끌면 끈 네모 범위가 더해진다. 고른 칸들의 개수와 숫자 칸(수량·가공시간·단가·공급가액·세액)별 합계·평균이
-  // 고른 칸 중 맨 아래 줄 바로 밑에 끼워 넣은 한 줄(표의 줄 하나)로 뜬다 — 다른 줄 위에 겹쳐 띄우지 않으므로
-  // 어느 칸도 가리지 않는다(겹쳐 띄우면 칸을 가렸고, 화면 맨 아래 막대는 눈을 멀리 옮겨야 했다). 값은 바꾸지 않는다.
+  // 고른 칸 중 맨 아래 줄에서 두 줄 아래에 끼워 넣은 한 줄(표의 줄 하나)로 뜨고, 합계는 고른 열 바로 밑 칸에
+  // 찍힌다 — 다른 줄 위에 겹쳐 띄우지 않으므로 어느 칸도 가리지 않는다. 값은 바꾸지 않는다.
   // 칸은 '줄 번호(보이는 줄 기준):칸 자리(renderedKeys의 순서)'로 가리킨다. No·이동·작업 칸의 Shift는 원래대로(줄 고르기).
   // Shift 없이 칸을 누르거나 Esc를 누르면 고른 칸을 모두 지운다.
   const [cellSel, setCellSel] = useState(() => new Set());
@@ -542,7 +542,7 @@ function TransactionItemsTable({
   // 줄 수가 바뀌어 표 밖으로 나간 칸은 세지 않는다.
   const rangeSummary = (() => {
     if (!cellSel.size) return null;
-    const byKey = new Map();
+    const byCol = new Map();   // 칸 자리 -> 고른 칸들의 품목
     const rowSet = new Set();
     let cells = 0;
     cellSel.forEach((id) => {
@@ -552,38 +552,48 @@ function TransactionItemsTable({
       if (!row || !k) return;
       cells += 1;
       rowSet.add(r);
-      if (!SUM_KEYS[k]) return;
-      if (!byKey.has(k)) byKey.set(k, []);
-      byKey.get(k).push(row.item);
+      if (!byCol.has(c)) byCol.set(c, []);
+      byCol.get(c).push(row.item);
     });
     if (!cells) return null;
-    const perKey = renderedKeys.filter((k) => byKey.has(k)).map((k) => {
+    // 칸 자리마다: 숫자 칸이면 합계·평균, 아니면 고른 칸 수
+    const perCol = new Map();
+    byCol.forEach((items, c) => {
+      const k = renderedKeys[c];
+      if (!SUM_KEYS[k]) { perCol.set(c, { count: items.length }); return; }
       // 빈 칸은 세지 않는다: 숫자 칸은 0이 빈 칸으로 보이고, 가공시간은 시간(H:MM)이 없는 칸.
-      const nums = byKey.get(k).map((item) => (k === 'processingTime' ? timeToMinutes(item[k]) : Number(item[k]) || null))
+      const nums = items.map((item) => (k === 'processingTime' ? timeToMinutes(item[k]) : Number(item[k]) || null))
         .filter((v) => v !== null && Number.isFinite(v));
-      const sum = nums.reduce((a, b) => a + b, 0);
+      const sum = nums.reduce((x, y) => x + y, 0);
       const fmt = (v) => (k === 'processingTime' ? minutesToHM(v) : Number(v.toFixed(2)).toLocaleString());
-      return { label: SUM_KEYS[k], count: nums.length, sum: fmt(sum), avg: nums.length ? fmt(sum / nums.length) : '' };
+      perCol.set(c, { label: SUM_KEYS[k], count: items.length, values: nums.length, sum: fmt(sum), avg: nums.length ? fmt(sum / nums.length) : '-' });
     });
-    return { cells, rows: rowSet.size, perKey, lastRow: Math.max(...rowSet) };
+    const lastRow = Math.max(...rowSet);
+    // 합계 줄 자리: 고른 칸 중 맨 아래 줄에서 두 줄 더 내려간 줄 밑(바로 밑 두 줄은 이어서 고를 수 있게 그대로 둔다).
+    // 표 끝이 가까우면 마지막 줄 밑.
+    const showAfter = Math.min(lastRow + 2, visibleRows.length - 1);
+    return { cells, rows: rowSet.size, perCol, showAfter };
   })();
 
-  // 칸 골라 합계 보기의 결과 줄(고른 칸 중 맨 아래 줄 바로 밑)
+  // 칸 골라 합계 보기의 결과 줄: 표의 줄 하나로 끼워 넣고, 고른 칸이 있는 열마다 그 열 바로 밑 칸에 합계를 찍는다
+  // (숫자 칸은 합계, 그 밖의 칸은 고른 칸 수). 맨 앞 칸에 전체 고른 칸 수, 맨 끝 칸에 지우기 단추.
   const renderSumRow = () => (
-    <tr key="cell-sum-row" className="cell-sum-row">
-      <td colSpan={spanAll}>
-        <div className="cell-sum-bar" role="status">
-          <span><b>{rangeSummary.cells}칸</b> 선택 ({rangeSummary.rows}줄)</span>
-          {rangeSummary.perKey.length === 0 && <span className="cell-sum-bar__muted">숫자 칸(수량·가공시간·단가·공급가액·세액)을 포함해 고르면 합계가 보입니다</span>}
-          {rangeSummary.perKey.map((p) => (
-            <span key={p.label}>
-              {p.label} <b>합계 {p.sum}</b>
-              <span className="cell-sum-bar__muted"> · 평균 {p.avg || '-'} · 값 {p.count}개</span>
-            </span>
-          ))}
-          <span className="cell-sum-bar__muted">Shift+클릭: 칸 더하기·빼기</span>
-          <button className="btn" onClick={() => setCellSel(new Set())} title="고른 칸 지우기 (Esc)"><X size={12} /></button>
-        </div>
+    <tr key="cell-sum-row" className="cell-sum-row" role="status">
+      <td colSpan={2} className="cell-sum-row__head" title={`${rangeSummary.cells}칸 선택 (${rangeSummary.rows}줄) · Shift+클릭: 칸 더하기·빼기`}>
+        Σ {rangeSummary.cells}칸
+      </td>
+      {renderedKeys.slice(2, -1).map((k, i) => {
+        const p = rangeSummary.perCol.get(i + 2);
+        if (!p) return <td key={k} />;
+        return (
+          <td key={k} className="cell-sum-row__val"
+            title={p.label ? `${p.label} 합계 ${p.sum} · 평균 ${p.avg} · 값 ${p.values}개 (고른 칸 ${p.count}개)` : `고른 칸 ${p.count}개`}>
+            {p.label ? <b>{p.sum}</b> : <span className="cell-sum-row__muted">{p.count}칸</span>}
+          </td>
+        );
+      })}
+      <td className="cell-sum-row__head">
+        <button className="btn" onClick={() => setCellSel(new Set())} title="고른 칸 지우기 (Esc)"><X size={12} /></button>
       </td>
     </tr>
   );
@@ -1003,7 +1013,7 @@ function TransactionItemsTable({
                   </td>
                 </tr>
                 {expanded && renderSourceRows(item, vi)}
-                {rangeSummary?.lastRow === vi && renderSumRow()}
+                {rangeSummary?.showAfter === vi && renderSumRow()}
               </React.Fragment>
             );
           })}
