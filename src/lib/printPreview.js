@@ -58,9 +58,18 @@ const PREVIEW_CSS = `
 
 // node: 인쇄 양식의 바깥 요소. options.title: 창 제목(= PDF로 저장할 때의 파일 이름).
 // options.note: 막대에 노란 글씨로 띄울 안내(예: 필터가 걸려 있어 일부만 출력됨).
+// options.onlyPage: 이 장(0부터)만 찍는다 — 장마다 따로 출력할 때. 장 번호(No.)는 전체 중 몇 번째인지 그대로 찍힌다.
 // 반환: 창을 열었으면 true, 팝업이 막혔으면 false.
-export function openPrintPreview(node, { title = '거래명세서', note = '' } = {}) {
+export function openPrintPreview(node, { title = '거래명세서', note = '', onlyPage = null } = {}) {
   if (!node) return false;
+  if (onlyPage !== null && onlyPage !== undefined) {
+    const copy = node.cloneNode(true);
+    const all = [...copy.querySelectorAll('.print-container')];
+    if (!all[onlyPage]) return false;
+    all.forEach((el, i) => { if (i !== onlyPage) el.remove(); });
+    all[onlyPage].style.pageBreakAfter = 'auto';
+    node = copy;
+  }
   const win = window.open('', WINDOW_NAME, WINDOW_FEATURES);
   if (!win) return false;
 

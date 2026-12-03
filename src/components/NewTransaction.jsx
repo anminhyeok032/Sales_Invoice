@@ -12,7 +12,7 @@ import { applyItemChange, minutesToHM } from '../lib/transactionItems';
 import { createItemForFilters } from '../lib/itemTableView';
 import { matchReceiver, receiverInfo } from '../lib/companyLookup';
 import { announceSave } from '../lib/saveFeedback';
-import { effectiveTitle, effectiveDate } from '../lib/statementPages';
+import { effectiveTitle, effectiveDate, createdOrder } from '../lib/statementPages';
 import ExcelStatusNote from './ExcelStatusNote';
 import TransactionItemsTable from './TransactionItemsTable';
 import CollapsibleCard from './CollapsibleCard';
@@ -303,10 +303,14 @@ function NewTransaction() {
     ? filterItems(currentItems, itemFilters).map((r) => r.item)
     : currentItems;
 
-  const handlePrint = () => {
+  // page: 장 하나만 출력할 때 그 장 번호(1부터). 없으면 모든 장.
+  const handlePrint = (page) => {
+    const one = Number.isInteger(page);
     const opened = openPrintPreview(printRef.current, {
-      title: `거래명세서_${selectedCompany}_${currentDate.replace(/\//g, '')}`,
-      note: itemsFiltered ? `필터 적용 — ${currentItems.length}줄 중 ${printItems.length}줄만 출력` : '',
+      title: `거래명세서_${selectedCompany}_${currentDate.replace(/\//g, '')}${one ? `_${page}장` : ''}`,
+      note: [one ? `${page}장만 출력` : '', itemsFiltered ? `필터 적용 — ${currentItems.length}줄 중 ${printItems.length}줄만 출력` : '']
+        .filter(Boolean).join(' · '),
+      onlyPage: one ? page - 1 : null,
     });
     if (!opened) alert('미리보기 창이 브라우저에 의해 차단되었습니다. 주소창의 팝업 차단을 허용한 뒤 다시 눌러주세요.');
   };
@@ -332,94 +336,176 @@ function NewTransaction() {
   };
 
   const lastSavedRef = useRef(null);   // 방금 저장한 내용(같은 내용으로 또 누르면 묻는다)
+  // 같은 명세서가 이미 있을 때 묻는 창: { title, message, matches, onOverwrite, onApart }
+  const [dupAsk, setDupAsk] = useState(null);
+  // 그 창에서 고른 것('overwrite' | 'apart'). 고른 뒤 '확인'을 눌러야 저장된다.
+  const [dupPick, setDupPick] = useState(null);
+  const closeDupAsk = () => { setDupAsk(null); setDupPick(null); };
+
+  // 저장할 장들: 12줄씩 한 장. 장마다 그 장에 보이는 제목·작성일자·장 번호.
+  const pagesOf = (items) => {
+    const out = [];
+    for (let i = 0; i < items.length; i += 12) {
+      const idx = out.length;
+      out.push({
+        idx,
+        items: items.slice(i, i + 12),
+        title: effectiveTitle(pageTitles, idx),
+        date: effectiveDate(pageDates, idx, currentDate),
+        label: String(pageLabels[idx] || '').trim(),
+      });
+    }
+    return out;
+  };
+
+  // 이미 저장된 같은 명세서 찾기: 장마다 같은 거래처에 줄까지 똑같은 저장된 장. 장 번호가 같은 것을 먼저,
+  // 그다음 나중에 저장한 것. 한 저장된 장은 한 번만 짝짓는다. 반환: 장 순서대로 짝이 된 기록(없으면 null).
+  const findSame = (pages, total) => {
+    const all = useStore.getState().transactions.filter((t) => t.companyName === selectedCompany);
+    const used = new Set();
+    return pages.map((pg) => {
+      const sig = JSON.stringify(pg.items);
+      const want = pg.label || (total > 1 ? String(pg.idx + 1) : '');
+      const cands = all.filter((t) => !used.has(t.id) && JSON.stringify(t.items || []) === sig)
+        .sort((x, y) => (String(y.pageLabel || '') === want) - (String(x.pageLabel || '') === want)
+          || createdOrder(y) - createdOrder(x));
+      const hit = cands[0] || null;
+      if (hit) used.add(hit.id);
+      return hit;
+    });
+  };
+
+  // 저장에 같이 들어가는 값(거래처·공급자·고친 칸들)
+  const statementBase = () => ({
+    year,
+    month: parseInt(selectedSheet),
+    companyName: selectedCompany,
+    // 저장된 내역에서 다시 출력할 때 같은 공급자로 찍히도록 같이 남긴다.
+    supplierId: supplier.id,
+    // 어느 거래처로 찍었는지와, 이 명세서에서만 고친 칸들(공급자 수정분은 어느 공급자에 대한 것인지 같이).
+    receiverId,
+    receiverOverride: receiverPatch ? { [receiverId]: receiverPatch } : undefined,
+    supplierOverride: supplierPatch ? { [supplier.id]: supplierPatch } : undefined,
+    // 어떤 필터 상태로 저장했는지(기록용).
+    viewKey: filtersKey(itemFilters),
+  });
+
+  // 장들을 기존 것에 덮어쓴다: 짝이 있는 장은 그 저장된 장을 바꾸고(이전 내용은 변경 기록에 남는다),
+  // 짝이 없는 장은 새 명세서로. 몇 장 중 몇 번째인지(total)는 지금 화면 기준.
+  const overwritePages = (pages, matches, total) => {
+    pages.forEach((pg, i) => {
+      const label = pg.label || (total > 1 ? String(pg.idx + 1) : '');
+      const statement = {
+        ...statementBase(), date: pg.date, items: pg.items,
+        pageTitles: [pg.title], pageDates: [pg.date], pageLabels: [label], pageTotal: total > 1 ? total : 0,
+      };
+      saveStatement(statement, matches[i] ? { kind: 'single', id: matches[i].id } : { kind: 'new' });
+    });
+  };
+
+  // 같은 명세서가 있으면(또는 방금 저장한 그대로면) 덮어쓸지 따로 저장할지 고르게 한다. 없으면 바로 따로(새로) 저장.
+  const askOrSave = ({ justSaved, sig, pages, total, what, onApart }) => {
+    const matches = findSame(pages, total);
+    const found = matches.filter(Boolean).length;
+    if (!found && !justSaved) { onApart(); return; }
+    const overwrite = () => {
+      overwritePages(pages, matches, total);
+      lastSavedRef.current = sig;
+      announceSave('덮어썼습니다', `${selectedCompany} ${what}: 저장된 ${found}장을 지금 내용으로 바꿨습니다`
+        + `${pages.length > found ? `, 없던 ${pages.length - found}장은 새로 저장했습니다` : ''}. 바꾸기 전 내용은 변경 기록에 남아 있습니다.`);
+    };
+    setDupAsk({
+      title: justSaved ? '방금 저장된 내역입니다' : '같은 명세서가 이미 저장되어 있습니다',
+      message: justSaved
+        ? `저장한 뒤 수정된 내용이 없습니다. ${selectedCompany} ${what}을(를) 어떻게 저장할까요?`
+        : `${selectedCompany}에 줄까지 똑같은 명세서가 ${found}장 저장되어 있습니다`
+          + `${pages.length > 1 ? ` (저장할 ${pages.length}장 중)` : ''}. 어떻게 저장할까요?`,
+      found,
+      onOverwrite: found ? overwrite : null,
+      onApart,
+    });
+  };
+
   const handleSave = () => {
     if (!selectedCompany) return;
-    // 저장은 언제나 새 명세서다 — 이미 저장된 명세서(같은 거래처·같은 달이어도)는 절대 바꾸지 않는다.
+    // 저장은 새 명세서다. 12줄(한 장)이 넘으면 장마다 따로 된 명세서로 저장한다(store.saveStatement).
+    // 같은 거래처에 줄까지 똑같은 명세서가 이미 있으면 덮어쓸지 따로(새로) 저장할지 묻는다.
     // 저장된 명세서를 고치려면 '저장된 내역 조회'에서 그 명세서를 열어 고친다.
-    // 12줄(한 장)이 넘으면 장마다 따로 된 명세서로 저장하고 하나의 묶음으로 잇는다(store.saveStatement).
-    // 실수로 두 번 누른 경우를 막으려고, 같은 거래처에 줄까지 똑같은 명세서가 이미 있으면 한 번 묻는다.
-    const sameItems = JSON.stringify(printItems);
-    // 방금 저장한 그대로(그 뒤 고친 것이 없음)면 그렇게 알려 주고 한 번 묻는다.
     const sig = JSON.stringify({
       company: selectedCompany, sheet: selectedSheet, year, date: currentDate, items: printItems, pageTitles,
       pageDates, pageLabels, supplierId: supplier.id, receiverId, receiverPatch, supplierPatch,
     });
-    const justSaved = lastSavedRef.current === sig;
-    if (justSaved && !window.confirm(`방금 저장된 내역입니다.
-저장한 뒤 수정된 내용이 없습니다.
-
-그래도 ${selectedCompany} 명세서를 새로 하나 더 저장할까요? (이미 저장된 명세서는 그대로 둡니다)`)) return;
-    const all = useStore.getState().transactions;
-    // 장마다 따로 저장되므로(예전 것은 묶음일 수 있음) 첫 장(12줄)이 같은 명세서가 있는지도 본다.
-    const firstPage = JSON.stringify(printItems.slice(0, 12));
-    const duplicate = !justSaved && all.some((t) => t.companyName === selectedCompany && (t.page || 1) === 1
-      && (JSON.stringify(all.filter((m) => (m.groupId || m.id) === (t.groupId || t.id))
-        .sort((a, b) => (a.page || 1) - (b.page || 1)).flatMap((m) => m.items || [])) === sameItems
-        || JSON.stringify(t.items || []) === firstPage));
-    if (duplicate && !window.confirm(`${selectedCompany}에 줄까지 똑같은 명세서가 이미 저장되어 있습니다.\n그래도 새 명세서로 하나 더 저장할까요? (기존 명세서는 그대로 둡니다)`)) return;
-    const { savedIds } = saveStatement({
-      year: year,
-      month: parseInt(selectedSheet),
-      companyName: selectedCompany,
-      date: currentDate,
-      // 저장된 내역에서 다시 출력할 때 같은 공급자로 찍히도록 같이 남긴다.
-      supplierId: supplier.id,
-      // 이 명세서에서만 고친 칸들. 저장된 내역에서 다시 출력해도 똑같이 찍히도록 남긴다.
-      // 공급자 수정분은 어느 공급자에 대한 것인지 같이 남긴다. 저장된 내역에서
-      // 공급자를 바꿔 출력할 때 엉뚱한 회사에 덮어쓰이지 않도록.
-      // 어느 거래처로 찍었는지 남긴다. 엑셀 이름('가나')만으로는 다시 찾기 어렵다.
-      receiverId,
-      receiverOverride: receiverPatch ? { [receiverId]: receiverPatch } : undefined,
-      supplierOverride: supplierPatch ? { [supplier.id]: supplierPatch } : undefined,
-      // 저장하는 것은 회사 전체 내역이 아니라 "지금 출력을 누르면 나오는 그 상태"다:
-      // 필터로 남긴 줄을, 정렬·이동·합치기를 한 그 순서 그대로. 숨긴 줄은 이 명세서에 포함되지 않는다.
-      items: printItems,
-      // 어떤 필터 상태로 저장했는지(기록용).
-      viewKey: filtersKey(itemFilters),
-      pageTitles,
-      pageDates,
-      pageLabels,
+    const pages = pagesOf(printItems);
+    const saveApart = () => {
+      const { savedIds } = saveStatement({
+        ...statementBase(),
+        date: currentDate,
+        // 저장하는 것은 회사 전체 내역이 아니라 "지금 출력을 누르면 나오는 그 상태"다:
+        // 필터로 남긴 줄을, 정렬·이동·합치기를 한 그 순서 그대로. 숨긴 줄은 이 명세서에 포함되지 않는다.
+        items: printItems,
+        pageTitles,
+        pageDates,
+        pageLabels,
+      });
+      lastSavedRef.current = sig;
+      const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장 — 장마다 따로 된 명세서로)` : '';
+      announceSave('저장되었습니다', itemsFiltered
+        ? `${selectedCompany} 명세서를 저장했습니다${pagesNote}. (필터 상태 그대로 ${printItems.length}줄, 숨긴 ${currentItems.length - printItems.length}줄은 제외)`
+        : `${selectedCompany} 거래명세서를 새 명세서로 저장했습니다${pagesNote}. (이미 저장된 명세서는 그대로입니다)`);
+    };
+    askOrSave({
+      justSaved: lastSavedRef.current === sig,
+      sig,
+      pages,
+      total: pages.length,
+      what: pages.length > 1 ? `명세서 ${pages.length}장` : '명세서',
+      onApart: saveApart,
     });
-    lastSavedRef.current = sig;
-    const pagesNote = savedIds.length > 1 ? ` (${savedIds.length}장 — 장마다 따로 된 명세서로)` : '';
-    announceSave('저장되었습니다', itemsFiltered
-      ? `${selectedCompany} 명세서를 저장했습니다${pagesNote}. (필터 상태 그대로 ${printItems.length}줄, 숨긴 ${currentItems.length - printItems.length}줄은 제외)`
-      : `${selectedCompany} 거래명세서를 새 명세서로 저장했습니다${pagesNote}. (이미 저장된 명세서는 그대로입니다)`);
   };
 
   // 장 하나만 새 명세서로 저장한다(전체 저장과 따로).
   //   keepNo: '이 장 저장' — 몇 번째 장인지(장 번호)를 남긴다. 저장된 내역 목록에 'N장'으로 보인다.
   //   '이 장 따로 저장'(keepNo 없음) — 장 번호 없이 한 장짜리 명세서로.
   // 제목·작성일자는 그 장에 보이는 그대로(비워 둔 장은 1장 제목 / 출력용 작성일자).
+  // '이 장 저장'은 줄까지 똑같은 저장된 장이 있으면 덮어쓸지 따로 저장할지 묻는다.
   const handleSavePage = (page, rows, keepNo) => {
     if (!selectedCompany || !rows.length) return;
     const no = String(pageLabels[page - 1] || '').trim() || String(page);
     const title = effectiveTitle(pageTitles, page - 1);
     const date = effectiveDate(pageDates, page - 1, currentDate);
+    const total = Math.ceil(printItems.length / 12);
     const sig = JSON.stringify({
       page: keepNo ? no : 'apart', company: selectedCompany, year, date, title, items: rows,
       supplierId: supplier.id, receiverId, receiverPatch, supplierPatch,
     });
-    if (lastSavedRef.current === sig && !window.confirm(`방금 저장된 내역입니다.
-저장한 뒤 수정된 내용이 없습니다.
-
-그래도 이 장을 새로 하나 더 저장할까요? (이미 저장된 명세서는 그대로 둡니다)`)) return;
-    saveStatement({
-      year, month: parseInt(selectedSheet), companyName: selectedCompany, date,
-      supplierId: supplier.id, receiverId,
-      receiverOverride: receiverPatch ? { [receiverId]: receiverPatch } : undefined,
-      supplierOverride: supplierPatch ? { [supplier.id]: supplierPatch } : undefined,
-      items: rows,
-      viewKey: filtersKey(itemFilters),
-      pageTitles: [title],
-      pageLabels: keepNo ? [no] : [],
-      // 몇 장 중 몇 번째인지 남긴다(지금 화면의 전체 장 수)
-      pageTotal: keepNo ? Math.ceil(printItems.length / 12) : 0,
+    const saveApart = () => {
+      saveStatement({
+        ...statementBase(), date, items: rows,
+        pageTitles: [title],
+        pageLabels: keepNo ? [no] : [],
+        // 몇 장 중 몇 번째인지 남긴다(지금 화면의 전체 장 수)
+        pageTotal: keepNo ? total : 0,
+      });
+      lastSavedRef.current = sig;
+      announceSave('저장되었습니다', keepNo
+        ? `${selectedCompany} ${no}장(${rows.length}줄)을 새 명세서로 저장했습니다. 저장된 내역에 '${no}장'으로 보입니다.`
+        : `${selectedCompany} ${page}번째 장(${rows.length}줄)을 장 번호 없이 따로 저장했습니다.`);
+    };
+    const justSaved = lastSavedRef.current === sig;
+    if (!keepNo) {
+      // '이 장 따로 저장'은 이름대로 언제나 따로. 방금 저장한 그대로일 때만 한 번 묻는다.
+      if (justSaved && !window.confirm('방금 저장된 내역입니다. 저장한 뒤 수정된 내용이 없습니다.\n\n그래도 이 장을 새로 하나 더 저장할까요? (이미 저장된 명세서는 그대로 둡니다)')) return;
+      saveApart();
+      return;
+    }
+    askOrSave({
+      justSaved,
+      pages: [{ idx: page - 1, items: rows, title, date, label: no }],
+      total,
+      what: `${no}장`,
+      sig,
+      onApart: saveApart,
     });
-    lastSavedRef.current = sig;
-    announceSave('저장되었습니다', keepNo
-      ? `${selectedCompany} ${no}장(${rows.length}줄)을 새 명세서로 저장했습니다. 저장된 내역에 '${no}장'으로 보입니다.`
-      : `${selectedCompany} ${page}번째 장(${rows.length}줄)을 장 번호 없이 따로 저장했습니다.`);
   };
 
   const receiverBase = receiverInfo(receiverMatch.company, selectedCompany);
@@ -549,7 +635,7 @@ function NewTransaction() {
                     : '모든 장을 저장합니다. 장마다 따로 된 명세서(장 번호 1, 2, 3…)가 됩니다 (장 하나만 저장하려면 각 장 머리의 "이 장 저장")'}>
                   <Save size={16} /> 전체 저장{itemsFiltered ? ` (${printItems.length}줄)` : ''}
                 </button>
-                <button className="btn btn-primary" onClick={handlePrint}
+                <button className="btn btn-primary" onClick={() => handlePrint()}
                   title="새 창에서 미리보기 (필터가 걸려 있으면 보이는 줄만 출력)">
                   <Printer size={16} /> 출력/PDF{itemsFiltered ? ` (${printItems.length}줄)` : ''}
                 </button>
@@ -591,6 +677,10 @@ function NewTransaction() {
                     title="이 장만 장 번호 없이 한 장짜리 새 명세서로 저장합니다">
                     <Copy size={12} /> 이 장 따로 저장
                   </button>
+                  <button className="btn" disabled={!rows.length} onClick={() => handlePrint(page)}
+                    title="이 장만 출력 미리보기로 엽니다(인쇄 / PDF 저장)">
+                    <Printer size={12} /> 이 장 출력
+                  </button>
                 </>
               )}
               clipboardSource={`${selectedCompany} ${selectedSheet}월 가공일지`}
@@ -610,6 +700,46 @@ function NewTransaction() {
           pageLabels={pageLabels}
         />
       </div>
+
+      {/* 같은 명세서가 이미 있을 때: 덮어쓸지 따로 저장할지 */}
+      {dupAsk && (
+        <div className="choice-dialog" onMouseDown={(e) => { if (e.target === e.currentTarget) closeDupAsk(); }}
+          onKeyDown={(e) => { if (e.key === 'Escape') closeDupAsk(); }}>
+          <div className="choice-dialog__panel" role="dialog" aria-modal="true" aria-labelledby="dup-ask-title">
+            <h3 id="dup-ask-title">{dupAsk.title}</h3>
+            <p>{dupAsk.message}</p>
+            {/* 둘 중 하나를 고른 뒤 '확인'을 눌러야 저장된다(잘못 눌러 바로 덮어쓰지 않게) */}
+            <div className="choice-dialog__options" role="radiogroup">
+              {dupAsk.onOverwrite && (
+                <button type="button" role="radio" aria-checked={dupPick === 'overwrite'}
+                  className={`btn choice-dialog__option${dupPick === 'overwrite' ? ' is-picked' : ''}`}
+                  onClick={() => setDupPick('overwrite')}>
+                  <Save size={16} /> 기존 명세서에 덮어쓰기
+                  <small>저장된 {dupAsk.found}장을 지금 내용으로 바꿉니다(바꾸기 전 내용은 변경 기록에 남음)</small>
+                </button>
+              )}
+              <button type="button" role="radio" aria-checked={dupPick === 'apart'}
+                className={`btn choice-dialog__option${dupPick === 'apart' ? ' is-picked' : ''}`}
+                onClick={() => setDupPick('apart')}>
+                <Copy size={16} /> 따로 저장
+                <small>기존 명세서는 그대로 두고 새 명세서로 하나 더 저장합니다</small>
+              </button>
+            </div>
+            <div className="choice-dialog__foot">
+              <button type="button" className="btn" onClick={closeDupAsk} autoFocus>취소</button>
+              <button type="button" className="btn btn-primary" disabled={!dupPick}
+                title={dupPick ? undefined : '위에서 하나를 고르세요'}
+                onClick={() => {
+                  const f = dupPick === 'overwrite' ? dupAsk.onOverwrite : dupAsk.onApart;
+                  closeDupAsk();
+                  f?.();
+                }}>
+                확인
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

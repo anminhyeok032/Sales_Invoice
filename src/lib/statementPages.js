@@ -162,7 +162,8 @@ export function planStatementSave(transactions, statement, target, newId, now = 
     // 몇 장 중 몇 번째였는지 유지: 저장해 둔 전체 장 수, 없으면(예전 묶음) 묶음의 장 수.
     // 넘쳐서 장이 늘면 늘어난 장 번호까지로 본다(다른 장의 기록은 건드리지 않는다).
     const members = groupMembers(transactions, groupKeyOf(rec));
-    const oldTotal = Number(rec.pageCount) || (members.length > 1 ? members.length : 0);
+    // 새 명세서 작성에서 덮어쓸 때는 지금 화면의 전체 장 수(statement.pageTotal)로 바꾼다.
+    const oldTotal = Number(statement.pageTotal) || Number(rec.pageCount) || (members.length > 1 ? members.length : 0);
     const firstNo = Number(ownLabel || (members.length > 1 ? members.indexOf(rec) + 1 : rec.page || 1)) || 1;
     const total = chunks.length > 1 ? Math.max(oldTotal, firstNo + chunks.length - 1) : oldTotal;
     const nextLabel = (i) => {
